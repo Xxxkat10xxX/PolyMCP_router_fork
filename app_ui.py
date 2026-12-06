@@ -8,28 +8,38 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import html
 import json
 import os
+import shutil
+import time
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import streamlit as st
 
+from polymcp import history, profiles, secrets
 from polymcp.agents.executor import describe_call
 from polymcp.agents.selector import openai_tool
-from polymcp.baseline import run_baseline
-from polymcp import secrets
 from polymcp.config import ConfigError, Settings
 from polymcp.contracts import Plan, RunTrace, StepStatus, StepTrace
 from polymcp.hub import MCPHub
-from polymcp.llm import LLM
-from polymcp.pipeline import Router
+from polymcp.runner import ApprovalRequest, BackgroundRun
 from polymcp.tokens import count_tokens
 
 ROOT = Path(__file__).resolve().parent
-EXAMPLES = [
+IN_DOCKER = Path("/.dockerenv").exists()
+WORKSPACE_EXAMPLES = [
+    "Опиши структуру рабочей папки: какие там файлы и о чём проект.",
+    "Найди в рабочей папке все TODO и FIXME и сгруппируй их по файлам.",
+    "Найди в интернете, что нового в последней версии Python, и кратко перескажи по-русски.",
+    "Создай в рабочей папке файл notes/summary.md с кратким описанием проекта по его README.",
+]
+WRITE_LABELS = {"confirm": "Спрашивать перед изменением", "deny": "Только чтение",
+                "allow": "Изменять без вопросов"}
+DEMO_EXAMPLES = [
     "Найди открытые критические баги в PostgreSQL и найди их упоминания в логах через shell.",
     "Какой сервис и какая версия упали при последнем неудачном деплое, и какая ошибка в logs/app.log объясняет причину?",
     "Сколько открытых багов в PostgreSQL, сколько строк ERROR в logs/app.log и какое сообщение у самого первого "
@@ -59,15 +69,26 @@ def fmt_int(value: float) -> str:
     return f"{value:,.0f}".replace(",", " ")
 
 
+def config_stamp(path: Path) -> str:
+    """Меняется, когда меняется профиль или переменные, от которых зависят серверы."""
+    mtime = path.stat().st_mtime if path.exists() else 0
+    env = "|".join(os.getenv(k, "") for k in ("WORKSPACE_DIR", "WORKSPACE_DATABASE_URL",
+                                               "GITHUB_PERSONAL_ACCESS_TOKEN", "POLYMCP_WRITE_MODE"))
+    return f"{mtime}|{env}"
+
+
 @st.cache_data(ttl=300, show_spinner="Подключаюсь к MCP-серверам…")
-def inspect_servers(config: str) -> dict[str, Any]:
+def inspect_servers(config: str, stamp: str) -> dict[str, Any]:
     async def go() -> dict[str, Any]:
-        async with MCPHub(ROOT / config) as hub:
+        async with MCPHub(config) as hub:
             return {
                 "servers": {s: len(hub.tools_of(s)) for s in hub.servers},
+                "tools": {s: [(t.name, t.writes) for t in hub.tools_of(s)] for s in hub.servers},
+                "descriptions": dict(hub.descriptions),
                 "unavailable": hub.unavailable,
                 "catalog_tokens": count_tokens([openai_tool(t, pruned=False) for t in hub.tools.values()]),
                 "tool_count": len(hub.tools),
+                "write_mode": hub.policy.write_mode,
             }
     return asyncio.run(go())
 
@@ -92,28 +113,7 @@ def plan_graph(steps: list[StepTrace]) -> str:
     return "\n".join(lines)
 
 
-def run_query(config: str, query: str, mode: str, log) -> RunTrace:
-    def on_event(kind: str, payload: Any) -> None:
-        if kind in ("plan", "replan") and isinstance(payload, Plan):
-            title = "План" if kind == "plan" else "Дополнительные шаги"
-            log.write(f"**{title}:** " + "; ".join(f"[{s.id}] {s.server}: {s.goal}" for s in payload.steps))
-        elif kind == "step_start":
-            log.write(f"● шаг {payload.step.id} ({payload.step.server})…")
-        elif kind == "step_done":
-            log.write(f"{STATUS_LABEL[payload.status]} — шаг {payload.step.id}")
-
-    async def go() -> RunTrace:
-        settings = Settings.from_env()
-        llm = LLM(settings)
-        async with MCPHub(ROOT / config) as hub:
-            if mode == "baseline":
-                return await run_baseline(hub, llm, query)
-            return await Router(hub, llm).run(query, on_event=on_event)
-
-    return asyncio.run(go())
-
-
-def metric_cards(trace: RunTrace, band_key: str | None) -> None:
+def metric_cards(trace: RunTrace, band_key: str | None) -> None:  # noqa: D401
     container = st.container(key=band_key) if band_key else st.container()
     with container:
         c = st.columns(5)
@@ -127,11 +127,11 @@ def metric_cards(trace: RunTrace, band_key: str | None) -> None:
         c[4].metric("Время, с", f"{trace.wall_ms / 1000:.1f}")
 
 
-def render_trace(trace: RunTrace, compact: bool) -> None:
+def render_trace(trace: RunTrace, compact: bool, key: str = "run") -> None:
     if trace.error:
         st.error(f"Ошибка: {trace.error}")
 
-    with st.container(key=f"pm_answer_{trace.mode}"):
+    with st.container(key=f"pm_answer_{key}_{trace.mode}"):
         state = "ПОЛНЫЙ" if trace.complete else "НЕПОЛНЫЙ"
         st.markdown(
             f'<div class="pm-panel-head" style="display:flex;justify-content:space-between">'
@@ -143,7 +143,7 @@ def render_trace(trace: RunTrace, compact: bool) -> None:
         if trace.critic_note and not trace.complete:
             st.caption(f"Критик: не хватает — {trace.critic_note}")
 
-    metric_cards(trace, None if compact else "pm_band")
+    metric_cards(trace, None if compact else f"pm_band_{key}_{trace.mode}")
 
     if trace.mode == "polymcp" and trace.steps:
         section("Граф плана", f"{len(trace.steps)} шагов")
@@ -163,7 +163,9 @@ def render_trace(trace: RunTrace, compact: bool) -> None:
             if s.error:
                 st.warning(s.error)
             for i, a in enumerate(s.attempts, 1):
-                st.markdown(f"**Вызов {i}** · {'ok' if a.ok else 'ошибка'} · `{describe_call(a.call)}` · {a.latency_ms} мс")
+                state = {"approved": "ok · подтверждено", "rejected": "отклонено"}.get(a.approval) \
+                    if a.approval in ("approved", "rejected") else ("ok" if a.ok else "ошибка")
+                st.markdown(f"**Вызов {i}** · {state} · `{describe_call(a.call)[:400]}` · {a.latency_ms} мс")
                 st.code(a.output[:3000] + ("…" if len(a.output) > 3000 else ""), language="json")
             if s.facts and trace.mode == "polymcp":
                 st.markdown(f"**Факты:** {s.facts}")
@@ -227,6 +229,222 @@ def render_benchmarks() -> None:
             for r in report["results"]
         ])
         st.table(per_task, hide_index=True)
+
+
+# ── Живой запуск и подтверждения ─────────────────────────────────────────────
+
+def event_line(kind: str, payload: Any) -> str | None:
+    if kind in ("plan", "replan") and isinstance(payload, Plan):
+        title = "План" if kind == "plan" else "Дополнительные шаги"
+        return f"**{title}:** " + "; ".join(f"[{s.id}] {s.server}: {s.goal}" for s in payload.steps)
+    if kind == "step_start":
+        return f"● шаг {payload.step.id} ({payload.step.server})…"
+    if kind == "step_done":
+        return f"{STATUS_LABEL[payload.status]} — шаг {payload.step.id}"
+    if kind == "approval":
+        return f"Ждёт подтверждения: `{payload.call.server}.{payload.call.tool}`"
+    if kind == "unavailable":
+        return f"сервер {payload[0]} недоступен: {payload[1]}"
+    if kind == "error":
+        return f"Ошибка: {payload}"
+    return None
+
+
+def call_preview(request: ApprovalRequest) -> None:
+    """Что именно изменится: дифф для правки файла, содержимое для нового файла, иначе аргументы."""
+    args = request.call.arguments
+    if request.call.tool == "edit_file" and isinstance(args.get("old_text"), str):
+        diff = difflib.unified_diff(args["old_text"].splitlines(), str(args.get("new_text", "")).splitlines(),
+                                    fromfile=f"{args.get('path', '')} (было)", tofile="стало", lineterm="")
+        st.code("\n".join(diff) or "(без изменений)", language="diff")
+        return
+    long = {k: v for k, v in args.items() if isinstance(v, str) and ("\n" in v or len(v) > 120)}
+    short = {k: v for k, v in args.items() if k not in long}
+    if short:
+        st.code(json.dumps(short, ensure_ascii=False, indent=2), language="json")
+    for name, value in long.items():
+        st.caption(name)
+        st.code(value[:6000] + ("\n…" if len(value) > 6000 else ""), language=None)
+
+
+def approval_card(run: BackgroundRun, request: ApprovalRequest, key: str) -> None:
+    with st.container(key=f"pm_approval_{key}_{request.id}"):
+        warn = " · может перезаписать данные" if request.spec.destructive else ""
+        st.markdown(
+            f'<div class="pm-panel-head"><span class="pm-eyebrow"><span class="pm-dot"></span>'
+            f'Подтвердите изменение{esc(warn)}</span></div>', unsafe_allow_html=True)
+        st.markdown(f"**{esc(request.call.server)}.{esc(request.call.tool)}** — "
+                    f"{esc(request.spec.description[:200])}")
+        call_preview(request)
+        note_key = f"pm_note_{key}_{request.id}"
+        st.text_input("Причина отказа (необязательно, модель её увидит)", key=note_key)
+        cols = st.columns([1.4, 1.4, 3])
+        cols[0].button("Выполнить", type="primary", key=f"pm_yes_{key}_{request.id}",
+                       on_click=run.answer, args=(request.id, True))
+        cols[1].button("Отклонить", key=f"pm_no_{key}_{request.id}",
+                       on_click=lambda: run.answer(request.id, False, st.session_state.get(note_key, "")))
+
+
+@st.fragment(run_every=1.0)
+def live_runs() -> None:
+    state = st.session_state.get("pm_runs")
+    if not state:
+        return
+    runs: list[BackgroundRun] = state["runs"]
+    if all(r.done for r in runs):
+        st.rerun()  # полная перерисовка: показать ответы и сохранить в историю
+    columns = st.columns(len(runs), gap="large")
+    for column, run in zip(columns, runs):
+        with column:
+            section("PolyMCP Router" if run.mode == "polymcp" else "Baseline",
+                    "готово" if run.done else f"{time.time() - run.started:.0f} с")
+            lines = [line for _, kind, payload in list(run.events) if (line := event_line(kind, payload))]
+            with st.status("Выполняю…" if not run.done else "Готово", expanded=True,
+                           state="running" if not run.done else "complete"):
+                for line in lines[-14:]:
+                    st.markdown(line)
+            if run.pending is not None:
+                approval_card(run, run.pending, run.mode)
+    if st.button("Отменить задачу", key="pm_cancel"):
+        for run in runs:
+            run.cancel()
+
+
+def save_uploads(files: list[Any]) -> list[str]:
+    target = profiles.workspace_dir() / "uploads"
+    target.mkdir(parents=True, exist_ok=True)
+    saved = []
+    for upload in files:
+        name = Path(upload.name).name  # без путей из имени файла
+        (target / name).write_bytes(upload.getbuffer())
+        saved.append(f"uploads/{name}")
+    return saved
+
+
+# ── История ──────────────────────────────────────────────────────────────────
+
+def render_history() -> None:
+    items = history.entries()
+    if not items:
+        st.info("Здесь появятся выполненные задачи: ответ, шаги и расход токенов.")
+        return
+    total_prompt = sum(e.prompt_tokens for e in items)
+    total_cost = sum(e.cost_rub for e in items)
+    st.caption(f"{len(items)} задач · {fmt_int(total_prompt)} prompt-токенов · {total_cost:.2f} ₽ всего")
+    st.table(pd.DataFrame([
+        {"когда": e.created.replace("T", " ")[:16], "профиль": e.profile, "режим": e.mode,
+         "задача": e.query[:70] + ("…" if len(e.query) > 70 else ""), "prompt": e.prompt_tokens,
+         "LLM": e.llm_calls, "₽": f"{e.cost_rub:.2f}",
+         "итог": "ошибка" if e.error else ("полный" if e.complete else "неполный")}
+        for e in items[:30]
+    ]), hide_index=True)
+    labels = {e.path.name: f"{e.created.replace('T', ' ')[:16]} · {e.mode} · {e.query[:80]}" for e in items}
+    chosen = st.selectbox("Открыть задачу", list(labels), format_func=labels.get, key="pm_hist_pick")
+    entry = next(e for e in items if e.path.name == chosen)
+    trace = history.load(entry.path)
+    cols = st.columns([1, 1, 4])
+    if cols[0].button("Повторить", key="pm_hist_repeat", help="Подставить задачу в поле запроса",
+                      on_click=lambda: st.session_state.update(pm_query=trace.query)):
+        st.toast("Задача подставлена во вкладке «Задача».")
+    if cols[1].button("Удалить", key="pm_hist_delete"):
+        history.delete(entry.path)
+        st.rerun()
+    st.markdown(f"**Задача:** {trace.query}")
+    render_trace(trace, compact=False, key="hist")
+
+
+# ── Серверы ──────────────────────────────────────────────────────────────────
+
+def render_servers(profile: profiles.Profile, info: dict[str, Any]) -> None:
+    section("Рабочая папка и база")
+    with st.form("pm_ws_form", border=False):
+        ws_now = os.getenv("WORKSPACE_DIR", "")
+        if IN_DOCKER:
+            st.markdown(f"Рабочая папка: `{profiles.workspace_dir()}` — в Docker это папка из "
+                        "`WORKSPACE_DIR` при запуске `docker compose up`.")
+            ws_dir = ws_now
+        else:
+            ws_dir = st.text_input("Рабочая папка (сервер files)", value=ws_now,
+                                   placeholder=str(profiles.workspace_dir()),
+                                   help="Абсолютный путь к папке с вашим проектом или документами.")
+        db_now = os.getenv("WORKSPACE_DATABASE_URL", "")
+        db_url = st.text_input("Ваша база PostgreSQL (сервер database, только чтение)", value="",
+                               type="password",
+                               placeholder=f"сейчас {secrets.mask(db_now)}" if db_now else
+                               "postgresql://user:pass@host:5432/db",
+                               help="Пусто — не менять. В Docker база на вашем компьютере: host.docker.internal.")
+        forget_db = st.checkbox("Отключить базу", value=False) if db_now else False
+        if st.form_submit_button("Сохранить"):
+            if ws_dir.strip() and not Path(ws_dir.strip()).expanduser().is_dir():
+                st.error(f"Папка {ws_dir!r} не найдена.")
+            else:
+                secrets.save({"WORKSPACE_DIR": ws_dir, "WORKSPACE_DATABASE_URL": db_url})
+                if forget_db:
+                    secrets.forget("WORKSPACE_DATABASE_URL")
+                st.rerun()
+
+    section("Серверы профиля", f"{profile.label} · {info['tool_count']} инструментов")
+    for name, count in info["servers"].items():
+        tools = info["tools"][name]
+        writing = sum(1 for _, w in tools if w)
+        with st.expander(f"● {name} · {count} инструментов" + (f" · {writing} изменяют данные" if writing else "")):
+            st.caption(info["descriptions"].get(name, ""))
+            st.markdown(" · ".join(f"`{t}`" + (" ✎" if w else "") for t, w in tools))
+    for name, reason in info["unavailable"].items():
+        st.markdown(f"○ **{esc(name)}** — недоступен: {esc(reason)}")
+    st.caption("✎ — инструмент может изменить данные; такие вызовы идут по режиму изменений из боковой панели.")
+
+    if profile.key != "my":
+        st.info("Добавлять и выключать серверы можно в «Моём профиле» (выбирается в боковой панели).")
+        return
+
+    section("Встроенные серверы")
+    own = profiles.user_servers()
+    for name in profiles.base_servers():
+        enabled = not own.get(name, {}).get("disabled", False)
+        new = st.toggle(name, value=enabled, key=f"pm_toggle_{name}")
+        if new != enabled:
+            profiles.set_enabled(name, new)
+            st.rerun()
+
+    added = {n: s for n, s in own.items() if set(s) - {"disabled"}}
+    if added:
+        section("Добавленные серверы")
+        for name, spec in added.items():
+            cols = st.columns([4, 1])
+            cols[0].markdown(f"**{esc(name)}** · `{esc(spec['command'])} {esc(' '.join(spec.get('args', [])))}`")
+            if cols[1].button("Удалить", key=f"pm_rm_{name}"):
+                profiles.remove_server(name)
+                st.rerun()
+
+    section("Добавить сервер")
+    preset_key = st.selectbox("Шаблон", list(profiles.PRESETS),
+                              format_func=lambda k: profiles.PRESETS[k]["label"], key="pm_preset")
+    preset = profiles.PRESETS[preset_key]
+    needs = preset.get("needs", "")
+    tool_bin = {"uv": "uvx", "Node.js": "npx"}.get(needs)
+    if tool_bin and not shutil.which(tool_bin):
+        st.warning(f"Для этого шаблона нужен {needs} (команда `{tool_bin}` не найдена).")
+    with st.form(f"pm_add_{preset_key}", border=False):
+        name = st.text_input("Имя (латиницей)", value="" if preset_key == "custom" else preset_key)
+        command = st.text_input("Команда", value=preset["command"], placeholder="python, uvx, npx, /путь/к/серверу")
+        args = st.text_input("Аргументы", value=preset["args"], help="Как в командной строке, через пробел.")
+        env = st.text_area("Переменные окружения", placeholder="API_TOKEN=...\nOTHER=value", height=80,
+                           help="По одной KEY=VALUE в строке. Хранятся в .polymcp/servers.json (права 600).")
+        description = st.text_area("Что умеет сервер (по-английски, для планировщика)",
+                                   value=preset["description"], height=80)
+        read_only = st.checkbox("Сервер ничего не меняет (не спрашивать подтверждение)",
+                                value=bool(preset.get("assume_read_only")),
+                                help="Для серверов без разметки readOnlyHint. Инструменты с destructiveHint "
+                                     "всё равно потребуют подтверждения.")
+        if st.form_submit_button("Добавить", type="primary"):
+            try:
+                profiles.add_server(name, command, args, env, description, read_only)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.session_state["pm_flash"] = f"Сервер {name} добавлен. Если он не запустится, причина будет в списке."
+                st.rerun()
 
 
 # ── Страница ─────────────────────────────────────────────────────────────────
@@ -355,7 +573,7 @@ except ConfigError:
 st.markdown(
     f"""
 <div class="pm-hero">
-  <span class="pm-tag"><span class="pm-dot"></span>Реальные MCP-серверы · живая модель</span>
+  <span class="pm-tag"><span class="pm-dot"></span>Ваши данные · реальные MCP-серверы · живая модель</span>
   <h1>Один запрос. Пять агентов. Настоящие серверы.</h1>
   <p class="pm-lead">PolyMCP раскладывает запрос на шаги, выбирает нужные инструменты из каталога
   и отвечает только тем, что серверы действительно вернули.</p>
@@ -375,14 +593,21 @@ with st.sidebar:
                 '<span class="pm-eyebrow"><span class="pm-dot"></span>Router · 5 агентов</span>',
                 unsafe_allow_html=True)
     st.write("")
-    configs = [p.name for p in sorted(ROOT.glob("mcp_servers*.json"))]
-    config = st.selectbox("Конфиг серверов", configs, index=configs.index("mcp_servers.json"))
-    mode_label = st.radio("Режим", ["PolyMCP Router", "Baseline (все инструменты)", "Сравнить оба"])
+    profiles.ensure_user_profile()
+    all_profiles = profiles.profiles()
+    profile = st.selectbox("Профиль серверов", all_profiles, format_func=lambda p: p.label, key="pm_profile",
+                           help="«Мой профиль» — ваши данные и подключённые вами серверы; «Демо» — учебный стенд.")
+    st.caption(profile.note)
     try:
-        info = inspect_servers(config)
+        info = inspect_servers(str(profile.path), config_stamp(profile.path))
     except Exception as exc:  # noqa: BLE001
         st.error(f"Не удалось подключиться к MCP-серверам: {exc}")
         st.stop()
+    write_modes = list(WRITE_LABELS)
+    write_mode = st.radio("Изменения", write_modes, format_func=WRITE_LABELS.get, key=f"pm_write_{profile.key}",
+                          index=write_modes.index(info["write_mode"]),
+                          help="Запись файлов, issues и т. п. «Спрашивать» — каждое изменение ждёт вашей кнопки.")
+    mode_label = st.radio("Режим", ["PolyMCP Router", "Baseline (все инструменты)", "Сравнить оба"])
     rows = [f'<div class="pm-server"><span class="pm-dot"></span><b>{esc(n)}</b><span class="n">{c} инстр.</span></div>'
             for n, c in info["servers"].items()]
     rows += [f'<div class="pm-server off" title="{esc(r)}"><span class="pm-dot off"></span><b>{esc(n)}</b>'
@@ -392,6 +617,8 @@ with st.sidebar:
     for name, reason in info["unavailable"].items():
         if "GITHUB_PERSONAL_ACCESS_TOKEN" in reason:
             reason = "нет GitHub-токена — добавьте его в «Ключи и модель»"
+        elif "WORKSPACE_DATABASE_URL" in reason:
+            reason = "база не указана — вкладка «Серверы»"
         st.caption(f"{name}: {reason}")
     st.markdown(
         f'<div class="pm-note">Каталог: {info["tool_count"]} инструментов, {fmt_int(info["catalog_tokens"])} токенов схем.'
@@ -406,26 +633,73 @@ with st.sidebar:
 if flash := st.session_state.pop("pm_flash", None):
     st.toast(flash)
 
-tab_run, tab_bench = st.tabs(["Запрос", "Бенчмарк"])
+tab_run, tab_history, tab_servers, tab_bench = st.tabs(["Задача", "История", "Серверы", "Бенчмарк"])
 
 with tab_run:
-    example = st.selectbox("Пример запроса", ["—"] + EXAMPLES)
-    query = st.text_area("Ваш запрос", value="" if example == "—" else example, height=100,
-                         placeholder="Например: какие баги в статусе in_progress?")
-    clicked = st.button("Запустить", type="primary", disabled=not query.strip())
-    st.caption("Каждый запуск — реальные вызовы модели и MCP-серверов. Стоимость показывается после ответа.")
+    is_demo = profile.key.startswith("demo")
+    examples = DEMO_EXAMPLES if is_demo else WORKSPACE_EXAMPLES
+    example = st.selectbox("Пример", ["—"] + examples, key=f"pm_example_{profile.key}")
+    if example != "—" and st.session_state.get("pm_example_used") != example:
+        st.session_state["pm_query"] = example
+        st.session_state["pm_example_used"] = example
+    query = st.text_area("Задача", key="pm_query", height=110,
+                         placeholder="Например: найди в проекте, где считается скидка, и объясни формулу")
+    uploads = []
+    if "files" in info["servers"]:
+        uploads = st.file_uploader("Приложить файлы — попадут в рабочую папку, в uploads/",
+                                   accept_multiple_files=True, key="pm_uploads") or []
+    state = st.session_state.get("pm_runs")
+    busy = bool(state) and not all(r.done for r in state["runs"])
+    # Не отключаем кнопку при пустом поле: текст фиксируется только при потере фокуса,
+    # и первый клик по ещё «пустой» кнопке иначе терялся бы.
+    clicked = st.button("Запустить", type="primary", disabled=busy)
+    if clicked and not query.strip():
+        st.warning("Напишите задачу.")
+        clicked = False
+    compare = mode_label == "Сравнить оба"
+    note = "Каждый запуск — реальные вызовы модели и MCP-серверов. Стоимость показывается после ответа."
+    if compare and write_mode != "deny":
+        note += " В режиме сравнения изменения запрещены, чтобы не выполнить их дважды."
+    st.caption(note)
+
     if clicked:
+        task = query.strip()
+        if uploads:
+            names = save_uploads(uploads)
+            task += "\n\nПриложенные файлы (в рабочей папке): " + ", ".join(names)
         modes = {"PolyMCP Router": ["polymcp"], "Baseline (все инструменты)": ["baseline"],
                  "Сравнить оба": ["polymcp", "baseline"]}[mode_label]
-        columns = st.columns(len(modes), gap="large")
-        for column, mode in zip(columns, modes):
-            with column:
-                section("PolyMCP Router" if mode == "polymcp" else "Baseline")
-                with st.status("Выполняю…", expanded=True) as status:
-                    trace = run_query(config, query.strip(), mode, status)
-                    status.update(label="Готово" if not trace.error else "Ошибка",
-                                  state="complete" if not trace.error else "error", expanded=False)
-                render_trace(trace, compact=len(modes) > 1)
+        effective_write = "deny" if compare else write_mode
+        st.session_state["pm_runs"] = {
+            "runs": [BackgroundRun(profile.path, task, mode, effective_write, settings) for mode in modes],
+            "profile": profile.label, "saved": False,
+        }
+        state = st.session_state["pm_runs"]
+
+    if state:
+        runs = state["runs"]
+        if not all(r.done for r in runs):
+            live_runs()
+        else:
+            if not state["saved"]:
+                for run in runs:
+                    if run.trace is not None:
+                        history.save(run.trace, state["profile"])
+                state["saved"] = True
+            columns = st.columns(len(runs), gap="large")
+            for column, run in zip(columns, runs):
+                with column:
+                    section("PolyMCP Router" if run.mode == "polymcp" else "Baseline")
+                    if run.trace is None:
+                        st.error(f"Задача не выполнена: {run.error}")
+                    else:
+                        render_trace(run.trace, compact=len(runs) > 1)
+
+with tab_history:
+    render_history()
+
+with tab_servers:
+    render_servers(profile, info)
 
 with tab_bench:
     render_benchmarks()

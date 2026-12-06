@@ -92,12 +92,41 @@ class ToolResult:
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
-def load_config(path: str | Path) -> tuple[list[ServerConfig], Policy, Path]:
+def _resolve_config(path: str | Path, relative_to: Path | None = None) -> Path:
     path = Path(path)
-    if not path.is_absolute() and not path.exists() and (PROJECT_ROOT / path).exists():
-        path = PROJECT_ROOT / path  # имя профиля работает из любой папки
-    path = path.resolve()
+    if not path.is_absolute():
+        for base in (relative_to, Path.cwd(), PROJECT_ROOT):  # имя профиля работает из любой папки
+            if base is not None and (base / path).exists():
+                return (base / path).resolve()
+    return path.resolve()
+
+
+def read_config(path: str | Path, _depth: int = 0) -> tuple[dict[str, dict], dict[str, Any], Path]:
+    """Сырые серверы и политика профиля с учётом "extends": базовый профиль + переопределения.
+
+    Сервер с тем же именем заменяет базовый целиком; запись {"disabled": true} только выключает его.
+    Пути серверов (cwd) отсчитываются от папки самого базового профиля.
+    """
+    path = _resolve_config(path)
     data = json.loads(path.read_text(encoding="utf-8"))
+    servers: dict[str, dict] = {}
+    policy: dict[str, Any] = {}
+    base_dir = path.parent
+    if data.get("extends"):
+        if _depth > 3:
+            raise ValueError(f"{path}: слишком глубокая цепочка extends")
+        servers, policy, base_dir = read_config(_resolve_config(data["extends"], path.parent), _depth + 1)
+    for name, spec in data.get("servers", {}).items():
+        if name in servers and set(spec) <= {"disabled"}:
+            servers[name] = {**servers[name], **spec}
+        else:
+            servers[name] = dict(spec)
+    policy.update(data.get("policy", {}))
+    return servers, policy, base_dir
+
+
+def load_config(path: str | Path) -> tuple[list[ServerConfig], Policy, Path]:
+    raw, policy_raw, base_dir = read_config(path)
     servers = [
         ServerConfig(
             name=name,
@@ -109,14 +138,14 @@ def load_config(path: str | Path) -> tuple[list[ServerConfig], Policy, Path]:
             assume_read_only=bool(spec.get("assume_read_only", False)),
             guard=spec.get("guard", name if name in ("postgres", "shell") else ""),
         )
-        for name, spec in data["servers"].items()
+        for name, spec in raw.items()
         if not spec.get("disabled", False)
     ]
-    policy = Policy(**data.get("policy", {}))
+    policy = Policy(**policy_raw)
     override = os.environ.get("POLYMCP_WRITE_MODE", "").strip()
     if override:
         policy = Policy(deny_tools=policy.deny_tools, write_mode=override)
-    return servers, policy, path.parent
+    return servers, policy, base_dir
 
 
 class MCPHub:

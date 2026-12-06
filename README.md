@@ -10,7 +10,7 @@ PolyMCP раскладывает запрос на шаги, для каждог
 ![Python](https://img.shields.io/badge/python-3.12%2B-18181b?style=flat-square)
 ![MCP](https://img.shields.io/badge/MCP-stdio-f26d5b?style=flat-square)
 ![Streamlit](https://img.shields.io/badge/UI-Streamlit-18181b?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-48%20passed-f26d5b?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-54%20passed-f26d5b?style=flat-square)
 
 <img src="docs/img/hero.jpg" alt="Главный экран PolyMCP Router" width="900">
 
@@ -129,8 +129,20 @@ WORKSPACE_DIR=/путь/к/проекту docker compose up --build
 База на вашем компьютере доступна из контейнера как `host.docker.internal`, например
 `WORKSPACE_DATABASE_URL=postgresql://user:pass@host.docker.internal:5432/mydb`.
 
-> В веб-интерфейсе профиль `mcp_servers.workspace.json` выбирается в боковой панели; изменения из
-> интерфейса пока не подтверждаются и поэтому блокируются — для них используйте консоль.
+**Веб-интерфейс** (http://localhost:8501):
+
+- **Профиль серверов** в боковой панели: «Мой профиль» (рабочая папка, база, GitHub, веб и ваши серверы),
+  «Рабочая папка» или демо-стенд. Там же — режим изменений: спрашивать, только чтение, без вопросов.
+- **Подтверждение кнопками.** Задача выполняется в фоне; когда агент хочет что-то изменить, появляется
+  карточка: для правки файла — дифф «было/стало», для нового файла — содержимое. «Выполнить» или «Отклонить»
+  с причиной, которую увидит модель. «Отменить задачу» отклоняет все следующие изменения.
+- **Вложения.** Приложенные к задаче файлы кладутся в рабочую папку, в `uploads/`, и задача о них знает.
+- **История.** Каждая задача сохраняется с ответом, шагами и расходом токенов в `.polymcp/history/`;
+  её можно открыть, повторить или удалить.
+- **Серверы.** Рабочая папка и строка подключения к базе; включение и выключение встроенных серверов;
+  добавление своих MCP-серверов из шаблонов (Git, SQLite, время, память) или любой stdio-команды —
+  без правки JSON. Всё хранится в `.polymcp/servers.json` (права 600, не в git), этот профиль наследует
+  `mcp_servers.workspace.json` через `"extends"`.
 
 ## ● Как это работает
 
@@ -318,7 +330,8 @@ python -m bench.run --config mcp_servers.large.json
 ### Структура
 
 ```
-polymcp/            ядро: агенты, хаб MCP, клиент LLM (aitunnel, GigaChat), конвейер, baseline, CLI
+polymcp/            ядро: агенты, хаб MCP, клиент LLM (aitunnel, GigaChat), конвейер, baseline, CLI,
+                    профили (profiles), фоновый запуск с подтверждением (runner), история (history)
   agents/           planner · selector · executor (+ synthesizer) · guard · condenser (+ critic)
 servers/            свои MCP-серверы: postgres, shell (демо), files, web (workspace)
 app_ui.py           интерфейс (Streamlit)    ui/style.css · .streamlit/config.toml · static/fonts
