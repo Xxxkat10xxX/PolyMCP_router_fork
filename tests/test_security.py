@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 
+import httpx
 import pytest
 
 from polymcp.agents.guard import check
@@ -14,6 +15,7 @@ from polymcp.redact import MASK, redact
 
 ROOT = Path(__file__).resolve().parent.parent
 FAKE_KEY = "sk-polymcp-leak-test-0123456789abcdef"
+unix_only = pytest.mark.skipif(os.name == "nt", reason="симлинки и ps — Unix (в Windows симлинки требуют прав админа)")
 
 
 def config(tmp_path: Path, servers: dict) -> Path:
@@ -35,6 +37,7 @@ def test_servers_get_only_safe_and_explicit_env():
     assert env == {"PATH": "/bin", "HOME": "/h", "LC_ALL": "C", "OTHER": "1", "DATABASE_URL": "pg://"}
 
 
+@unix_only
 async def test_model_key_is_not_visible_to_shell_server(tmp_path, monkeypatch):
     """Раньше ключ можно было прочитать через `ps eww`: сервер получал всё окружение PolyMCP."""
     monkeypatch.setenv("AITUNNEL_API_KEY", FAKE_KEY)
@@ -45,6 +48,7 @@ async def test_model_key_is_not_visible_to_shell_server(tmp_path, monkeypatch):
         assert listing.ok and FAKE_KEY not in listing.text
 
 
+@unix_only
 async def test_shell_symlink_out_of_sandbox_is_blocked(tmp_path):
     sandbox = tmp_path / "sandbox"
     sandbox.mkdir()
@@ -60,6 +64,7 @@ async def test_shell_symlink_out_of_sandbox_is_blocked(tmp_path):
 
 # --- файловый сервер ---------------------------------------------------------------
 
+@unix_only
 async def test_files_server_hides_secrets_and_outside_symlinks(tmp_path):
     ws = tmp_path / "ws"
     (ws / ".polymcp").mkdir(parents=True)
@@ -173,3 +178,84 @@ def test_web_server_blocks_non_global_addresses():
                 "http://100.64.0.1/", "http://0.0.0.0/", "ftp://example.com/"):
         with pytest.raises((PermissionError, ValueError)):
             web._check_url(url)
+
+
+@unix_only
+async def test_list_dir_survives_broken_symlink_and_shows_dot_folders(tmp_path):
+    ws = tmp_path / "ws"
+    (ws / ".github" / "workflows").mkdir(parents=True)
+    (ws / ".github" / "workflows" / "ci.yml").write_text("on: push\n")
+    (ws / ".git").mkdir()
+    (ws / "dangling").symlink_to(ws / "missing.txt")
+    cfg = config(tmp_path, {"files": {"command": "${PYTHON}", "args": [str(ROOT / "servers" / "files_server.py")],
+                                      "env": {"FILES_ROOT": str(ws)}}})
+    async with MCPHub(cfg) as hub:
+        listing = await hub.call("files", "list_dir", {"depth": 3})
+        assert listing.ok and ".github/" in listing.text and "ci.yml" in listing.text
+        assert ".git/" not in listing.text
+        found = await hub.call("files", "search_text", {"query": "on: push"})
+        assert ".github/workflows/ci.yml:1" in found.text
+
+
+def _web():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("web_server", ROOT / "servers" / "web_server.py")
+    web = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(web)
+    return web
+
+
+def test_unclosed_layout_tag_does_not_cut_the_page():
+    web = _web()
+    body = "Важный текст статьи. " * 60
+    _, text = web.html_to_text(f"<html><body><header><a>logo</a><p>{body}</p></body></html>")
+    assert "Важный текст статьи." in text and "logo" in text
+    _, clean = web.html_to_text(f"<body><nav>меню</nav><header>шапка</header></footer><p>{body}</p>"
+                                "<script>evil()</script></body>")
+    assert "меню" not in clean and "шапка" not in clean and "evil" not in clean and "Важный" in clean
+
+
+def test_duckduckgo_captcha_is_an_error_not_empty_results(monkeypatch):
+    web = _web()
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def post(self, *a, **k):
+            return httpx.Response(202, text="<html>anomaly</html>")
+
+    monkeypatch.setattr(web, "_client", lambda: FakeClient())
+    with pytest.raises(RuntimeError, match="202"):
+        web.web_search("что угодно")
+
+
+def test_pinned_request_keeps_host_and_sni(monkeypatch):
+    web = _web()
+    monkeypatch.setattr(web, "_via_proxy", lambda url: False)
+    url, headers, ext = web._pinned("https://example.com:8443/p?q=1", "93.184.215.14")
+    assert url == "https://93.184.215.14:8443/p?q=1"
+    assert headers == {"Host": "example.com:8443"} and ext == {"sni_hostname": "example.com"}
+
+
+def test_secrets_remove_is_explicit_and_keeps_other_keys(tmp_path, monkeypatch):
+    from polymcp import secrets
+
+    monkeypatch.setenv("POLYMCP_DATA_DIR", str(tmp_path))
+    secrets.save({"AITUNNEL_API_KEY": "sk-keep-1234567890", "WORKSPACE_DIR": "/data/proj"})
+    secrets.save({"WORKSPACE_DIR": ""})  # пустое — «не менять»
+    assert "WORKSPACE_DIR" in secrets.secrets_file().read_text()
+    secrets.save({}, remove=["WORKSPACE_DIR"])
+    text = secrets.secrets_file().read_text()
+    assert "WORKSPACE_DIR" not in text and "sk-keep-1234567890" in text and "WORKSPACE_DIR" not in os.environ
+
+    real_write = secrets._write
+    monkeypatch.setattr(secrets, "_write", lambda values: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        secrets.forget("AITUNNEL_API_KEY")
+    monkeypatch.setattr(secrets, "_write", real_write)
+    assert "sk-keep-1234567890" in secrets.secrets_file().read_text()  # сбой записи не стёр ключи

@@ -215,11 +215,13 @@ class Executor:
                 content = f"ERROR from MCP server: {clip_tokens(output, 800)}\nFix the call and try again."
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": content})
 
-        rejected = [a for a in trace.attempts if a.approval == "rejected"]
-        if rejected and not outputs:
+        writes = [a for a in trace.attempts if a.approval]
+        if writes and writes[-1].approval == "rejected":
+            # последнее изменение шага отклонено: цель не достигнута, даже если до этого были чтения
             trace.status = StepStatus.blocked
-            trace.error = f"Отклонено пользователем: {rejected[-1].output.removeprefix('REJECTED: ')}"
-            return "", None
+            trace.error = f"Отклонено пользователем: {writes[-1].output.removeprefix('REJECTED: ')}"
+            trace.guard = GuardVerdict(allowed=False, reason=trace.error)
+            return "\n\n".join(outputs), None
         if outputs and consecutive_errors == 0:
             trace.status = StepStatus.ok
         elif outputs:

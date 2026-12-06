@@ -78,13 +78,16 @@ class BenchApprover:
         self.unexpected: list[str] = []
 
     def _relative(self, raw: str) -> str:
+        """Путь относительно рабочей папки после нормализации (.., симлинки). Пусто — если вне её."""
+        if not raw.strip():
+            return ""
         path = Path(raw)
-        if path.is_absolute():
-            try:
-                return path.resolve().relative_to(self.workspace).as_posix()
-            except ValueError:
-                return raw
-        return path.as_posix().removeprefix("./").strip("/")
+        full = (path if path.is_absolute() else self.workspace / path).resolve()
+        try:
+            rel = full.relative_to(self.workspace).as_posix()
+        except ValueError:
+            return ""
+        return "" if rel == "." else rel
 
     async def __call__(self, call: ToolCall, spec: ToolSpec) -> Approval:
         rel = self._relative(str(call.arguments.get("path", "")))
@@ -279,6 +282,7 @@ async def main_async(args: argparse.Namespace) -> None:
     report = {
         "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "model": llm.label,
+        "reasoning": settings.reasoning,  # чтобы асимметрию настроек было видно в отчёте
         "suite": args.suite,
         "config": config_path.name,
         "servers": meta.get("servers", []),
@@ -307,6 +311,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "# Результаты бенчмарка",
         "",
         f"Дата: {report['created_at']} · модель: `{report['model']}` · конфиг: `{report['config']}` "
+        f"· рассуждения: `{report.get('reasoning') or 'не заданы'}` "
         f"· серверы: {', '.join(report['servers'])} "
         f"· инструментов: {report['tool_count']} · полный каталог схем: {report['catalog_schema_tokens']} ток.",
         "",

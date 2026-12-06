@@ -40,7 +40,9 @@ DEFAULT_MODELS = {"aitunnel": "gpt-6-luna", "gigachat": "GigaChat-2-Pro"}
 # Рассуждения модели — основная статья расхода: у gpt-6-luna вызов с reasoning_effort=none стоит
 # ~0,01 ₽ против ~0,04 ₽ по умолчанию. Planner'у оставляем немного рассуждений: от плана зависит всё.
 # Для GigaChat параметр по умолчанию не отправляется.
-DEFAULT_REASONING = {"aitunnel": "planner=minimal,*=none", "gigachat": ""}
+# Baseline — один агент, который и планирует, и вызывает инструменты, поэтому ему тот же уровень,
+# что и Planner: иначе сравнение несимметрично (у PolyMCP планирование с рассуждениями, у baseline — без).
+DEFAULT_REASONING = {"aitunnel": "planner=minimal,baseline=minimal,*=none", "gigachat": ""}
 
 GIGACHAT_BASE_URL = "https://api.giga.chat/v1"
 GIGACHAT_AUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"

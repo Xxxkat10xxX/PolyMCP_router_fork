@@ -117,3 +117,25 @@ def test_health_requires_key_when_set(client, monkeypatch):
     monkeypatch.setenv("POLYMCP_API_KEY", "secret")
     assert client.get("/health").status_code == 401
     assert client.get("/health", headers={"Authorization": "Bearer secret"}).status_code == 200
+
+
+def test_bearer_scheme_is_required_and_case_insensitive(client, monkeypatch):
+    monkeypatch.setenv("POLYMCP_API_KEY", "secret")
+    assert client.get("/v1/models", headers={"Authorization": "bearer secret"}).status_code == 200
+    assert client.get("/v1/models", headers={"Authorization": "secret"}).status_code == 401
+    assert client.get("/v1/models", headers={"Authorization": "Basic secret"}).status_code == 401
+
+
+def test_stream_reports_pipeline_crash_instead_of_breaking(client, monkeypatch):
+    import polymcp.api as api_mod
+
+    async def boom(self, query, on_event=None):
+        raise RuntimeError("history disk full")
+
+    monkeypatch.setattr(api_mod.Router, "run", boom)
+    with client.stream("POST", "/v1/chat/completions", json={
+            "model": "polymcp", "stream": True, "messages": [{"role": "user", "content": "x"}]}) as r:
+        events = [line[6:] for line in r.iter_lines() if line.startswith("data: ")]
+    assert events[-1] == "[DONE]"
+    text = "".join(json.loads(e)["choices"][0]["delta"].get("content", "") for e in events[:-1])
+    assert "history disk full" in text

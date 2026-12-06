@@ -106,7 +106,8 @@ def _walk(base: Path):
     """Файлы под base без служебных каталогов, секретов и симлинков наружу, в стабильном порядке."""
     root = _root()
     for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
+        # скрытые папки (.github, .streamlit…) видны; служебные и с секретами — нет (_hidden ниже)
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not _hidden(Path(dirpath) / d, root))
         for name in sorted(filenames):
             path = Path(dirpath) / name
             if not _hidden(path, root):
@@ -139,14 +140,20 @@ def list_dir(path: str = ".", depth: int = 1) -> str:
                 return
             if _hidden(entry, root):
                 continue  # секреты и симлинки наружу не показываем
-            if entry.is_dir():
-                if entry.name in SKIP_DIRS or entry.name.startswith("."):
+            try:
+                is_dir = entry.is_dir()
+                size = None if is_dir else entry.stat().st_size
+            except OSError:  # битый симлинк, нет прав — показываем, но не падаем
+                lines.append(f"{'  ' * (level - 1)}{entry.name}  (unreadable)")
+                continue
+            if is_dir:
+                if entry.name in SKIP_DIRS:
                     continue
                 lines.append(f"{'  ' * (level - 1)}{entry.name}/")
                 if level < depth:
                     visit(entry, level + 1)
             else:
-                lines.append(f"{'  ' * (level - 1)}{entry.name}  {entry.stat().st_size}")
+                lines.append(f"{'  ' * (level - 1)}{entry.name}  {size}")
 
     visit(base, 1)
     if len(lines) >= MAX_LIST:

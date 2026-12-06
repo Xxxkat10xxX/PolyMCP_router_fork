@@ -18,6 +18,7 @@ import argparse
 import asyncio
 import hmac
 import json
+import logging
 import os
 import time
 import uuid
@@ -39,6 +40,7 @@ from .pipeline import Router
 from .redact import redact
 
 MODELS = {"polymcp": "polymcp", "polymcp-baseline": "baseline"}
+log = logging.getLogger(__name__)
 CONTEXT_TURNS = 6  # сколько прошлых реплик диалога передавать как контекст
 CONTEXT_CHARS = 600  # и сколько символов из каждой
 KEEPALIVE_S = 10.0
@@ -140,8 +142,9 @@ def create_app(config: str | None = None, write_mode: str | None = None,
         expected = os.getenv("POLYMCP_API_KEY", "").strip()
         if not expected:
             return
-        given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-        if not hmac.compare_digest(given.encode(), expected.encode()):
+        scheme, _, given = request.headers.get("authorization", "").strip().partition(" ")
+        # схема обязательна, регистр не важен (RFC 7235); без «Bearer » ключ не принимается
+        if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), expected.encode()):
             raise HTTPException(401, "Неверный или отсутствующий ключ API (Authorization: Bearer …)")
 
     @app.exception_handler(HTTPException)
@@ -170,7 +173,10 @@ def create_app(config: str | None = None, write_mode: str | None = None,
             trace = RunTrace(query=query, mode=MODELS[model], model=state.llm.label,
                              error=redact(f"{type(exc).__name__}: {exc}"))
         if save_history:
-            history.save(trace, "API")
+            try:
+                history.save(trace, "API")
+            except OSError as exc:  # история — не повод терять ответ клиента
+                log.warning("не удалось сохранить историю: %s", exc)
         return trace
 
     def completion(trace: RunTrace, model: str, rid: str, created: int) -> dict[str, Any]:
@@ -184,17 +190,34 @@ def create_app(config: str | None = None, write_mode: str | None = None,
         }
 
     @app.post("/v1/chat/completions", dependencies=[Depends(check_key)])
-    async def chat(body: ChatRequest):
+    async def chat(body: ChatRequest, request: Request):
         if body.model not in MODELS:
             raise HTTPException(404, f"Неизвестная модель {body.model!r}; доступны: {', '.join(MODELS)}")
         query = build_query(body.messages)
         rid, created = f"chatcmpl-{uuid.uuid4().hex[:24]}", int(time.time())
         if not body.stream:
-            return completion(await run(query, body.model), body.model, rid, created)
-        return StreamingResponse(stream(run(query, body.model), body.model, rid, created),
+            trace = await until_disconnect(request, run(query, body.model))
+            if trace is None:  # клиент ушёл — задача отменена, отвечать некому
+                return JSONResponse({"error": {"message": "client disconnected"}}, status_code=499)
+            return completion(trace, body.model, rid, created)
+        return StreamingResponse(stream(request, run(query, body.model), body.model, rid, created),
                                  media_type="text/event-stream")
 
-    async def stream(job, model: str, rid: str, created: int) -> AsyncIterator[str]:
+    async def until_disconnect(request: Request, job) -> RunTrace | None:
+        """Выполняет задачу, но отменяет её, если клиент закрыл соединение: токены не тратятся впустую."""
+        task = asyncio.ensure_future(job)
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=1.0)
+                if done:
+                    return task.result()
+                if await request.is_disconnected():
+                    return None
+        finally:
+            if not task.done():
+                task.cancel()
+
+    async def stream(request: Request, job, model: str, rid: str, created: int) -> AsyncIterator[str]:
         """Ответ появляется целиком в конце; пока идёт работа, шлём комментарии SSE, чтобы клиент не отвалился."""
         def chunk(delta: dict[str, Any], finish: str | None = None, **extra: Any) -> str:
             payload = {"id": rid, "object": "chat.completion.chunk", "created": created, "model": model,
@@ -202,17 +225,30 @@ def create_app(config: str | None = None, write_mode: str | None = None,
             return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
         task = asyncio.ensure_future(job)
-        yield chunk({"role": "assistant"})
-        while True:
-            done, _ = await asyncio.wait({task}, timeout=KEEPALIVE_S)
-            if done:
-                break
-            yield ": working\n\n"
-        trace = task.result()
-        full = completion(trace, model, rid, created)
-        yield chunk({"content": full["choices"][0]["message"]["content"]})
-        yield chunk({}, "stop", usage=full["usage"], polymcp=full["polymcp"])
-        yield "data: [DONE]\n\n"
+        try:
+            yield chunk({"role": "assistant"})
+            waited = 0.0
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=1.0)
+                if done:
+                    break
+                if await request.is_disconnected():
+                    return  # finally отменит задачу
+                waited += 1.0
+                if waited >= KEEPALIVE_S:
+                    waited = 0.0
+                    yield ": working\n\n"
+            try:
+                trace = task.result()
+            except Exception as exc:  # noqa: BLE001 — поток уже открыт с кодом 200: ошибку отдаём текстом
+                trace = RunTrace(query="", mode=MODELS[model], error=redact(f"{type(exc).__name__}: {exc}"))
+            full = completion(trace, model, rid, created)
+            yield chunk({"content": full["choices"][0]["message"]["content"]})
+            yield chunk({}, "stop", usage=full["usage"], polymcp=full["polymcp"])
+            yield "data: [DONE]\n\n"
+        finally:
+            if not task.done():
+                task.cancel()  # клиент оборвал поток — пайплайн не должен жечь токены в фоне
 
     return app
 

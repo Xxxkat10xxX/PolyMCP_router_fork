@@ -305,6 +305,8 @@ def live_runs() -> None:
     if not state:
         return
     runs: list[BackgroundRun] = state["runs"]
+    for run in runs:
+        run.heartbeat()  # вкладка открыта; без отметок задача сама отменится (закрыли вкладку)
     if all(r.done for r in runs):
         st.rerun()  # полная перерисовка: показать ответы и сохранить в историю
     columns = st.columns(len(runs), gap="large")
@@ -402,11 +404,13 @@ def render_servers(profile: profiles.Profile, info: dict[str, Any]) -> None:
                 st.error("Корень диска и домашняя папка целиком слишком широки: модель видела бы все ваши "
                          "файлы. Укажите папку проекта или документов.")
             else:
-                secrets.save({"WORKSPACE_DIR": str(folder) if folder else "", "WORKSPACE_DATABASE_URL": db_url})
-                if folder is None and ws_now and not IN_DOCKER:
-                    secrets.forget("WORKSPACE_DIR")  # пустое поле — вернуть папку по умолчанию
+                remove = []
+                if folder is None and not IN_DOCKER:
+                    remove.append("WORKSPACE_DIR")  # пустое поле — вернуть папку по умолчанию
                 if forget_db:
-                    secrets.forget("WORKSPACE_DATABASE_URL")
+                    remove.append("WORKSPACE_DATABASE_URL")
+                secrets.save({"WORKSPACE_DIR": str(folder) if folder else "", "WORKSPACE_DATABASE_URL": db_url},
+                             remove=remove)
                 st.rerun()
 
     section("Серверы профиля", f"{profile.label} · {info['tool_count']} инструментов")

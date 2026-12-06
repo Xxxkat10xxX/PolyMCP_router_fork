@@ -178,3 +178,43 @@ async def test_full_pipeline_with_scripted_gigachat_and_real_shell_server(tmp_pa
     assert trace.tools_called == ["shell.grep_files"]
     assert trace.model.startswith("gigachat:")
     assert set(trace.usage) == {"planner", "synthesizer", "executor"}  # один шаг — без Critic
+
+
+async def test_rate_limit_and_server_errors_are_retried(monkeypatch):
+    """429 (частый на Freemium) и 5xx повторяются до max_retries раз, а не роняют задачу."""
+    import polymcp.gigachat as gc
+    monkeypatch.setattr(gc, "_backoff", lambda *a, **k: 0)
+    statuses = [429, 503]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/oauth"):
+            return httpx.Response(200, json={"access_token": "tok", "expires_at": 4_102_444_800_000})
+        if statuses:
+            return httpx.Response(statuses.pop(0), headers={"retry-after": "1"}, text="busy")
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                                         "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+
+    backend = GigaChatBackend(settings(max_retries=2), transport=httpx.MockTransport(handler))
+    completion = await backend.chat("GigaChat-2-Pro", [{"role": "user", "content": "hi"}], None, None, {})
+    assert completion.message.content == "ok" and statuses == []
+
+    statuses[:] = [429, 429, 429]
+    backend = GigaChatBackend(settings(max_retries=1), transport=httpx.MockTransport(handler))
+    with pytest.raises(LLMError, match="429"):
+        await backend.chat("GigaChat-2-Pro", [{"role": "user", "content": "hi"}], None, None, {})
+
+
+async def test_invalid_function_arguments_reach_self_healing():
+    """Невалидный JSON аргументов не подменяется на {}: модель должна увидеть ошибку и исправиться."""
+    from polymcp.llm import parse_tool_arguments
+
+    fake = FakeGigaChat(lambda body: {"function_call": {"name": "shell__run_command", "arguments": "{command: ls"}})
+    backend = GigaChatBackend(settings(), transport=fake.transport)
+    completion = await backend.chat("GigaChat-2-Pro", [{"role": "user", "content": "x"}],
+                                    [{"type": "function", "function": {"name": "shell__run_command",
+                                                                       "parameters": {"type": "object"}}}],
+                                    "auto", {})
+    raw = completion.message.tool_calls[0].function.arguments
+    assert raw == "{command: ls"
+    with pytest.raises(LLMError, match="невалидный JSON"):
+        parse_tool_arguments(raw)
