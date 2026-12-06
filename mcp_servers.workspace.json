@@ -3,29 +3,49 @@
     "files": {
       "description": "The user's working folder (project, documents, code). List folders, find files by name, search text in files, read files with line numbers; create files and edit exact fragments of files (each change is confirmed by the user).",
       "command": "${PYTHON}",
-      "args": ["servers/files_server.py"],
-      "env": {"FILES_ROOT": "${WORKSPACE_DIR:-workspace}"}
+      "args": [
+        "servers/files_server.py"
+      ],
+      "env": {
+        "FILES_ROOT": "${WORKSPACE_DIR:-workspace}"
+      }
     },
     "database": {
       "description": "The user's PostgreSQL database (read-only). The schema is unknown in advance: list tables and describe them, then run SELECT queries; also query plans, locks and table sizes.",
       "command": "${PYTHON}",
-      "args": ["servers/postgres_server.py"],
-      "env": {"DATABASE_URL": "${WORKSPACE_DATABASE_URL}"},
+      "args": [
+        "servers/postgres_server.py"
+      ],
+      "env": {
+        "DATABASE_URL": "${WORKSPACE_DATABASE_URL}",
+        "PG_STATEMENT_TIMEOUT_MS": "${PG_STATEMENT_TIMEOUT_MS:-5000}"
+      },
       "guard": "sql",
       "optional": true
     },
     "github": {
       "description": "GitHub (official github-mcp-server): repositories, files, commits, branches, issues, pull requests, releases, Actions runs. Can create and update issues, comments and pull requests (each change is confirmed by the user).",
       "command": "${GITHUB_MCP_BIN:-github-mcp-server}",
-      "args": ["stdio", "--toolsets=default,actions"],
-      "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}"},
+      "args": [
+        "stdio",
+        "--toolsets=default,actions"
+      ],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}"
+      },
       "optional": true
     },
     "web": {
       "description": "The public internet: web search (DuckDuckGo) and reading web pages as clean text, in chunks. Use for documentation, news, facts that are not in the user's own data.",
       "command": "${PYTHON}",
-      "args": ["servers/web_server.py"],
-      "optional": true
+      "args": [
+        "servers/web_server.py"
+      ],
+      "optional": true,
+      "env": {
+        "WEB_TIMEOUT": "${WEB_TIMEOUT:-20}",
+        "WEB_ALLOW_PRIVATE": "${WEB_ALLOW_PRIVATE:-0}"
+      }
     }
   },
   "policy": {

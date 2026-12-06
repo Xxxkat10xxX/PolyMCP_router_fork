@@ -9,7 +9,7 @@ services:
       POSTGRES_PASSWORD: polymcp
       POSTGRES_DB: polymcp
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"          # только с этого компьютера: пароль у демо-базы простой
     volumes:
       - ./seed/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
@@ -29,7 +29,7 @@ services:
       SHELL_SANDBOX_ROOT: /app/sandbox
       WORKSPACE_DIR: /workspace         # профиль workspace работает с этой папкой
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"          # только с этого компьютера: у интерфейса нет входа по паролю
     volumes:
       - ./.polymcp:/app/.polymcp   # ключи, сохранённые через интерфейс, переживают перезапуск
       # ваша рабочая папка: WORKSPACE_DIR=/путь/к/проекту docker compose up
@@ -43,7 +43,8 @@ services:
   api:
     profiles: ["api"]                  # запускается только с --profile api
     build: .
-    command: ["python", "-m", "polymcp.api", "--host", "0.0.0.0", "--port", "8000"]
+    # 0.0.0.0 внутри контейнера, снаружи порт опубликован только на 127.0.0.1 (см. ports)
+    command: ["python", "-m", "polymcp.api", "--host", "0.0.0.0", "--port", "8000", "--allow-no-key"]
     env_file:
       - path: .env
         required: false
@@ -53,7 +54,7 @@ services:
       SHELL_SANDBOX_ROOT: /app/sandbox
       WORKSPACE_DIR: /workspace
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"          # открывая в сеть, задайте POLYMCP_API_KEY
     volumes:
       - ./.polymcp:/app/.polymcp
       - ${WORKSPACE_DIR:-./workspace}:/workspace

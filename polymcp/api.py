@@ -18,6 +18,7 @@ import argparse
 import asyncio
 import hmac
 import json
+import logging
 import os
 import time
 import uuid
@@ -36,8 +37,10 @@ from .contracts import RunTrace
 from .hub import MCPHub
 from .llm import LLM
 from .pipeline import Router
+from .redact import redact
 
 MODELS = {"polymcp": "polymcp", "polymcp-baseline": "baseline"}
+log = logging.getLogger(__name__)
 CONTEXT_TURNS = 6  # сколько прошлых реплик диалога передавать как контекст
 CONTEXT_CHARS = 600  # и сколько символов из каждой
 KEEPALIVE_S = 10.0
@@ -60,7 +63,8 @@ def text_of(message: ChatMessage) -> str:
     if isinstance(message.content, str):
         return message.content
     if isinstance(message.content, list):
-        return "\n".join(str(p.get("text", "")) for p in message.content if p.get("type") == "text")
+        return "\n".join(str(p.get("text", "")) for p in message.content
+                         if isinstance(p, dict) and p.get("type") == "text")
     return ""
 
 
@@ -107,12 +111,40 @@ def create_app(config: str | None = None, write_mode: str | None = None,
 
     app = FastAPI(title="PolyMCP Router API", version="0.2.0", lifespan=lifespan)
 
+    @app.middleware("http")
+    async def browser_guard(request: Request, call_next):
+        """Защита от сайтов, открытых в браузере пользователя.
+
+        - POST только с Content-Type: application/json: такой запрос браузер не пошлёт на чужой адрес
+          без CORS-preflight, а CORS мы не разрешаем (без заголовка FastAPI тоже разобрал бы JSON);
+        - запрос с Origin чужого сайта отклоняется (разрешённые — POLYMCP_API_ALLOWED_ORIGINS);
+        - без ключа API принимает только Host вида localhost / 127.0.0.1 — от DNS rebinding.
+        """
+        def deny(status: int, message: str) -> JSONResponse:
+            return JSONResponse({"error": {"message": message, "type": "invalid_request_error", "code": status}},
+                                status_code=status)
+
+        origin = request.headers.get("origin")
+        allowed = {o.strip() for o in os.getenv("POLYMCP_API_ALLOWED_ORIGINS", "").split(",") if o.strip()}
+        if origin and origin not in allowed:
+            return deny(403, f"Запросы со страниц браузера ({origin}) запрещены")
+        if request.method == "POST":
+            ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                return deny(415, "Нужен Content-Type: application/json")
+        if not os.getenv("POLYMCP_API_KEY", "").strip():
+            host = request.headers.get("host", "").rsplit(":", 1)[0].strip("[]").lower()
+            if host not in ("localhost", "127.0.0.1", "::1"):
+                return deny(403, "Без POLYMCP_API_KEY API принимает запросы только на localhost")
+        return await call_next(request)
+
     def check_key(request: Request) -> None:
         expected = os.getenv("POLYMCP_API_KEY", "").strip()
         if not expected:
             return
-        given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-        if not hmac.compare_digest(given.encode(), expected.encode()):
+        scheme, _, given = request.headers.get("authorization", "").strip().partition(" ")
+        # схема обязательна, регистр не важен (RFC 7235); без «Bearer » ключ не принимается
+        if scheme.lower() != "bearer" or not hmac.compare_digest(given.strip().encode(), expected.encode()):
             raise HTTPException(401, "Неверный или отсутствующий ключ API (Authorization: Bearer …)")
 
     @app.exception_handler(HTTPException)
@@ -120,7 +152,7 @@ def create_app(config: str | None = None, write_mode: str | None = None,
         return JSONResponse({"error": {"message": exc.detail, "type": "invalid_request_error", "code": exc.status_code}},
                             status_code=exc.status_code)
 
-    @app.get("/health")
+    @app.get("/health", dependencies=[Depends(check_key)])
     async def health() -> dict[str, Any]:
         return {"status": "ok", "config": Path(state.config).name, "servers": state.hub.servers,
                 "unavailable": state.hub.unavailable, "tools": len(state.hub.tools),
@@ -132,16 +164,23 @@ def create_app(config: str | None = None, write_mode: str | None = None,
                                            for m in MODELS]}
 
     async def run(query: str, model: str) -> RunTrace:
-        if MODELS[model] == "baseline":
-            trace = await run_baseline(state.hub, state.llm, query)
-        else:
-            trace = await Router(state.hub, state.llm).run(query)
+        try:
+            if MODELS[model] == "baseline":
+                trace = await run_baseline(state.hub, state.llm, query)
+            else:
+                trace = await Router(state.hub, state.llm).run(query)
+        except Exception as exc:  # noqa: BLE001 — клиент получает причину, а не обрыв соединения
+            trace = RunTrace(query=query, mode=MODELS[model], model=state.llm.label,
+                             error=redact(f"{type(exc).__name__}: {exc}"))
         if save_history:
-            history.save(trace, "API")
+            try:
+                history.save(trace, "API")
+            except OSError as exc:  # история — не повод терять ответ клиента
+                log.warning("не удалось сохранить историю: %s", exc)
         return trace
 
     def completion(trace: RunTrace, model: str, rid: str, created: int) -> dict[str, Any]:
-        content = trace.answer or (f"Не удалось выполнить задачу: {trace.error}" if trace.error else "")
+        content = redact(trace.answer or (f"Не удалось выполнить задачу: {trace.error}" if trace.error else ""))
         return {
             "id": rid, "object": "chat.completion", "created": created, "model": model,
             "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
@@ -151,17 +190,34 @@ def create_app(config: str | None = None, write_mode: str | None = None,
         }
 
     @app.post("/v1/chat/completions", dependencies=[Depends(check_key)])
-    async def chat(body: ChatRequest):
+    async def chat(body: ChatRequest, request: Request):
         if body.model not in MODELS:
             raise HTTPException(404, f"Неизвестная модель {body.model!r}; доступны: {', '.join(MODELS)}")
         query = build_query(body.messages)
         rid, created = f"chatcmpl-{uuid.uuid4().hex[:24]}", int(time.time())
         if not body.stream:
-            return completion(await run(query, body.model), body.model, rid, created)
-        return StreamingResponse(stream(run(query, body.model), body.model, rid, created),
+            trace = await until_disconnect(request, run(query, body.model))
+            if trace is None:  # клиент ушёл — задача отменена, отвечать некому
+                return JSONResponse({"error": {"message": "client disconnected"}}, status_code=499)
+            return completion(trace, body.model, rid, created)
+        return StreamingResponse(stream(request, run(query, body.model), body.model, rid, created),
                                  media_type="text/event-stream")
 
-    async def stream(job, model: str, rid: str, created: int) -> AsyncIterator[str]:
+    async def until_disconnect(request: Request, job) -> RunTrace | None:
+        """Выполняет задачу, но отменяет её, если клиент закрыл соединение: токены не тратятся впустую."""
+        task = asyncio.ensure_future(job)
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=1.0)
+                if done:
+                    return task.result()
+                if await request.is_disconnected():
+                    return None
+        finally:
+            if not task.done():
+                task.cancel()
+
+    async def stream(request: Request, job, model: str, rid: str, created: int) -> AsyncIterator[str]:
         """Ответ появляется целиком в конце; пока идёт работа, шлём комментарии SSE, чтобы клиент не отвалился."""
         def chunk(delta: dict[str, Any], finish: str | None = None, **extra: Any) -> str:
             payload = {"id": rid, "object": "chat.completion.chunk", "created": created, "model": model,
@@ -169,17 +225,30 @@ def create_app(config: str | None = None, write_mode: str | None = None,
             return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
         task = asyncio.ensure_future(job)
-        yield chunk({"role": "assistant"})
-        while True:
-            done, _ = await asyncio.wait({task}, timeout=KEEPALIVE_S)
-            if done:
-                break
-            yield ": working\n\n"
-        trace = task.result()
-        full = completion(trace, model, rid, created)
-        yield chunk({"content": full["choices"][0]["message"]["content"]})
-        yield chunk({}, "stop", usage=full["usage"], polymcp=full["polymcp"])
-        yield "data: [DONE]\n\n"
+        try:
+            yield chunk({"role": "assistant"})
+            waited = 0.0
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=1.0)
+                if done:
+                    break
+                if await request.is_disconnected():
+                    return  # finally отменит задачу
+                waited += 1.0
+                if waited >= KEEPALIVE_S:
+                    waited = 0.0
+                    yield ": working\n\n"
+            try:
+                trace = task.result()
+            except Exception as exc:  # noqa: BLE001 — поток уже открыт с кодом 200: ошибку отдаём текстом
+                trace = RunTrace(query="", mode=MODELS[model], error=redact(f"{type(exc).__name__}: {exc}"))
+            full = completion(trace, model, rid, created)
+            yield chunk({"content": full["choices"][0]["message"]["content"]})
+            yield chunk({}, "stop", usage=full["usage"], polymcp=full["polymcp"])
+            yield "data: [DONE]\n\n"
+        finally:
+            if not task.done():
+                task.cancel()  # клиент оборвал поток — пайплайн не должен жечь токены в фоне
 
     return app
 
@@ -201,7 +270,13 @@ def main() -> None:
     parser.add_argument("--config", help="профиль серверов (по умолчанию «Мой профиль» из .polymcp/servers.json)")
     parser.add_argument("--write-mode", choices=["deny", "allow"],
                         help="изменения: deny (по умолчанию) или allow — без подтверждения")
+    parser.add_argument("--allow-no-key", action="store_true",
+                        help="разрешить внешний адрес без POLYMCP_API_KEY (только если порт закрыт иначе)")
     args = parser.parse_args()
+    loopback = args.host in ("127.0.0.1", "localhost", "::1")
+    if not loopback and not os.getenv("POLYMCP_API_KEY", "").strip() and not args.allow_no_key:
+        parser.error(f"--host {args.host} открывает API в сеть: задайте POLYMCP_API_KEY "
+                     "(или --allow-no-key, если доступ закрыт иначе)")
 
     import uvicorn
 

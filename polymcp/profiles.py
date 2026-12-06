@@ -64,7 +64,8 @@ def _read_user() -> dict[str, Any]:
 
 def _write(path: Path, data: dict[str, Any]) -> None:
     """Атомарная запись с правами 600: в env серверов могут быть токены."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path.parent, 0o700)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".servers-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -101,6 +102,16 @@ def parse_env(text: str) -> dict[str, str]:
     return env
 
 
+def split_args(text: str, windows: bool | None = None) -> list[str]:
+    """Аргументы как в командной строке. В Windows обратные слеши путей сохраняются
+    (posix-разбор вырезал бы их из C:\\Users\\...), кавычки вокруг аргумента снимаются."""
+    windows = os.name == "nt" if windows is None else windows
+    if not windows:
+        return shlex.split(text)
+    parts = shlex.split(text, posix=False)
+    return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
+
+
 def add_server(name: str, command: str, args: str = "", env: str = "", description: str = "",
                assume_read_only: bool = False, optional: bool = True) -> dict[str, Any]:
     """Добавляет (или заменяет) сервер в «Моём профиле». Возвращает сохранённую запись."""
@@ -112,7 +123,7 @@ def add_server(name: str, command: str, args: str = "", env: str = "", descripti
     spec: dict[str, Any] = {
         "description": description.strip() or f"MCP server {name}",
         "command": command.strip(),
-        "args": shlex.split(args),
+        "args": split_args(args),
         "env": parse_env(env),
         "optional": optional,
     }

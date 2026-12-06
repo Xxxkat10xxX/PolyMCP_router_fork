@@ -21,6 +21,7 @@ from .agents.selector import Selector
 from .contracts import PlanStep, RunTrace, StepStatus, StepTrace
 from .hub import MCPHub
 from .llm import LLM, LLMError
+from .redact import redact
 
 EventHandler = Callable[[str, Any], None]
 
@@ -84,6 +85,7 @@ class Router:
     @staticmethod
     def _finalize(trace: RunTrace, started: float, emit: EventHandler) -> None:
         trace.wall_ms = int((time.perf_counter() - started) * 1000)
+        trace.error = redact(trace.error)
         trace.blocked = any(s.status is StepStatus.blocked for s in trace.steps)
         trace.tools_called = [
             f"{a.call.server}.{a.call.tool}"

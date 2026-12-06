@@ -1,5 +1,6 @@
 """Бэкенд интерфейса: фоновый запуск с подтверждением, профили, история. Модель — имитация (fake_openai)."""
 
+import os
 import json
 import time
 from pathlib import Path
@@ -89,7 +90,7 @@ def test_cancel_rejects_pending_change(fake_llm, workspace):
     assert wait_for(lambda: run.pending is not None)
     run.cancel()
     run.wait(20)
-    assert run.trace.steps[0].status is StepStatus.blocked
+    assert run.done and run.trace is None and "отменена" in run.error  # прервана, а не доработала
     assert not (ws / "notes").exists()
 
 
@@ -107,7 +108,8 @@ def test_user_profile_extends_workspace(tmp_path, monkeypatch):
     assert servers["timer"].env == {"A": "1", "B": "two"} and servers["timer"].assume_read_only
     assert servers["files"].args == ["servers/files_server.py"]  # базовый сервер без изменений
     assert load_config(path)[2] == ROOT  # cwd серверов — папка проекта, а не .polymcp
-    assert oct(path.stat().st_mode)[-3:] == "600"
+    if os.name != "nt":  # в Windows права задаются ACL, а не битами режима
+        assert oct(path.stat().st_mode)[-3:] == "600"
 
     profiles.set_enabled("timer", False)
     assert "timer" not in {s.name for s in load_config(path)[0]}
@@ -132,3 +134,40 @@ def test_history_roundtrip(tmp_path, monkeypatch, fake_llm, workspace):
     assert history.load(path).answer == run.trace.answer
     history.delete(path)
     assert history.entries() == []
+
+
+def test_cancel_interrupts_read_only_task(fake_llm, workspace, monkeypatch):
+    """Отмена прерывает и задачу без изменений: раньше она дорабатывала до конца."""
+    import polymcp.runner as runner_mod
+    _, config = workspace
+    gate = __import__("threading").Event()
+    real = runner_mod.Router.run
+
+    async def slow_run(self, query, on_event=None):
+        import asyncio
+        while not gate.is_set():
+            await asyncio.sleep(0.05)
+        return await real(self, query, on_event)
+
+    monkeypatch.setattr(runner_mod.Router, "run", slow_run)
+    run = BackgroundRun(config, "Что лежит в папке?", settings=settings(fake_llm))
+    time.sleep(0.5)
+    run.cancel()
+    run.wait(10)
+    assert run.done and run.trace is None and "отменена" in run.error
+
+
+def test_abandoned_run_cancels_itself(fake_llm, workspace):
+    ws, config = workspace
+    run = BackgroundRun(config, "Создай файл", settings=settings(fake_llm), abandon_after_s=1.0)
+    assert wait_for(lambda: run.pending is not None)
+    run.wait(15)  # вкладку «закрыли»: heartbeat не приходит
+    assert run.done and "закрыли" in run.error
+    assert not (ws / "notes").exists()
+
+
+def test_split_args_keeps_windows_paths():
+    from polymcp.profiles import split_args
+    assert split_args(r'--db "C:\Users\Иван\data.db" --x C:\tmp', windows=True) == \
+        ["--db", "C:\\Users\\Иван\\data.db", "--x", "C:\\tmp"]
+    assert split_args("--path '/a b/c'", windows=False) == ["--path", "/a b/c"]

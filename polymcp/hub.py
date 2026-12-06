@@ -19,10 +19,30 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from .contracts import ToolSpec
+from .redact import redact
 
 log = logging.getLogger(__name__)
 
 _VAR = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
+
+# Что MCP-сервер наследует из окружения PolyMCP. Ключи моделей, токены и пароли сюда не входят:
+# сервер получает только то, что явно указано в его "env" (или перечислено в "inherit_env").
+# Иначе любой сервер — в том числе сторонний — видел бы ключ модели, а shell-сервер мог бы
+# показать его модели через `ps eww`.
+SAFE_ENV = (
+    "HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER", "LANG", "LANGUAGE", "TZ", "TMPDIR",
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+    "PROGRAMFILES", "USERPROFILE", "TEMP", "TMP", "HOMEDRIVE", "HOMEPATH", "USERNAME",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+    "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "UV_CACHE_DIR", "PYTHONIOENCODING",
+)
+
+
+def server_environment(environ: dict[str, str], explicit: dict[str, str], inherit: list[str]) -> dict[str, str]:
+    env = {k: v for k, v in environ.items() if k in SAFE_ENV or k.startswith("LC_") or k in inherit}
+    env.update(explicit)
+    return env
 
 
 class MissingVariable(KeyError):
@@ -59,6 +79,7 @@ class ServerConfig:
     # не размечают инструменты, но заведомо ничего не меняют). destructiveHint=true это не отменяет.
     assume_read_only: bool = False
     guard: str = ""  # дополнительные правила Policy Guard: "sql", "shell" или пусто
+    inherit_env: list[str] = field(default_factory=list)  # какие ещё переменные PolyMCP передать серверу
 
 
 WRITE_MODES = ("deny", "confirm", "allow")
@@ -138,6 +159,7 @@ def load_config(path: str | Path) -> tuple[list[ServerConfig], Policy, Path]:
             optional=bool(spec.get("optional", False)),
             assume_read_only=bool(spec.get("assume_read_only", False)),
             guard=spec.get("guard", name if name in ("postgres", "shell") else ""),
+            inherit_env=list(spec.get("inherit_env", [])),
         )
         for name, spec in raw.items()
         if not spec.get("disabled", False)
@@ -176,6 +198,7 @@ class MCPHub:
                 reason = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
                 if isinstance(exc, MissingVariable):
                     reason = f"не задана переменная окружения {exc.args[0]}"
+                reason = redact(reason)
                 if not cfg.optional:
                     await self._stack.aclose()
                     raise RuntimeError(f"MCP-сервер {cfg.name!r} не запустился: {reason}") from exc
@@ -189,7 +212,7 @@ class MCPHub:
     async def _connect(self, cfg: ServerConfig) -> None:
         environ = {**os.environ, **self.extra_env}
         command = expand(cfg.command, environ)
-        env = {**environ, **{k: expand(v, environ) for k, v in cfg.env.items()}}
+        env = server_environment(environ, {k: expand(v, environ) for k, v in cfg.env.items()}, cfg.inherit_env)
         params = StdioServerParameters(
             command=command,
             args=[expand(a, environ) for a in cfg.args],
@@ -259,11 +282,11 @@ class MCPHub:
         except asyncio.TimeoutError:
             return ToolResult(False, f"Таймаут {self.call_timeout:.0f} с при вызове {tool}", _ms(started))
         except Exception as exc:  # noqa: BLE001 — ошибка протокола тоже идёт в self-healing
-            return ToolResult(False, f"{type(exc).__name__}: {exc}", _ms(started))
+            return ToolResult(False, redact(f"{type(exc).__name__}: {exc}"), _ms(started))
         parts = [c.text for c in result.content if getattr(c, "type", "") == "text"]
         if not parts and result.structuredContent is not None:
             parts = [json.dumps(result.structuredContent, ensure_ascii=False)]
-        return ToolResult(not result.isError, "\n".join(parts), _ms(started))
+        return ToolResult(not result.isError, redact("\n".join(parts)), _ms(started))
 
 
 def _ms(started: float) -> int:

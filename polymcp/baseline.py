@@ -14,6 +14,7 @@ from .agents.selector import openai_tool
 from .contracts import Attempt, GuardVerdict, PlanStep, RunTrace, StepStatus, StepTrace, ToolCall
 from .hub import MCPHub
 from .llm import LLM, LLMError, parse_tool_arguments
+from .redact import redact
 from .tokens import clip_tokens, count_tokens
 
 SYSTEM = """You are an assistant with access to MCP tools.
@@ -90,6 +91,7 @@ async def run_baseline(hub: MCPHub, llm: LLM, query: str, max_turns: int = 10, a
     except LLMError as exc:
         trace.error = str(exc)
     trace.wall_ms = int((time.perf_counter() - started) * 1000)
+    trace.error = redact(trace.error)
     trace.blocked = any(s.status is StepStatus.blocked for s in trace.steps)
     trace.tools_called = [
         f"{a.call.server}.{a.call.tool}" for s in trace.steps for a in s.attempts if not a.output.startswith("BLOCKED")

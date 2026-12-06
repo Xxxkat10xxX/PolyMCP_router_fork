@@ -34,6 +34,17 @@ from .llm import Completion, LLMError
 T = TypeVar("T", bound=BaseModel)
 
 TOKEN_REFRESH_MARGIN_MS = 60_000
+RETRY_STATUSES = {429, 500, 502, 503, 504}  # лимит запросов (частый на Freemium) и временные сбои
+MAX_RETRY_WAIT_S = 30.0
+
+
+def _backoff(attempt: int, retry_after: str | None = None) -> float:
+    if retry_after:
+        try:
+            return min(float(retry_after), MAX_RETRY_WAIT_S)
+        except ValueError:
+            pass
+    return min(2.0 ** (attempt - 1), MAX_RETRY_WAIT_S)
 KEEP_SCHEMA_KEYS = {"type", "description", "properties", "required", "items", "enum"}
 RESPONSE_FUNCTION = "submit_result"
 NUDGE = "Вызови одну из доступных функций, чтобы выполнить шаг. Не отвечай текстом."
@@ -101,11 +112,14 @@ def simplify_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
 # ── Сообщения ────────────────────────────────────────────────────────────────
 
-def _tool_call(name: str, arguments: dict[str, Any]) -> Any:
+def _tool_call(name: str, arguments: dict[str, Any] | str) -> Any:
+    """arguments-строка передаётся как есть: невалидный JSON должен дойти до parse_tool_arguments,
+    чтобы модель увидела ошибку и исправила вызов (self-healing), а не получила пустые аргументы."""
+    raw = arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
     return SimpleNamespace(
         id=f"call_{uuid.uuid4().hex[:12]}",
         type="function",
-        function=SimpleNamespace(name=name, arguments=json.dumps(arguments, ensure_ascii=False)),
+        function=SimpleNamespace(name=name, arguments=raw),
     )
 
 
@@ -178,22 +192,35 @@ class GigaChatBackend:
             return self._token
 
     async def _post_chat(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Запрос к модели. 401 — один раз обновляем токен; 429 и 5xx, обрывы связи — повторяем
+        до settings.max_retries раз с паузой (Retry-After, если сервер его прислал)."""
         url = self.settings.base_url.rstrip("/") + "/chat/completions"
-        for attempt in range(2):
-            token = await self._access_token(force=attempt > 0)
+        refreshed, retries = False, 0
+        while True:
+            token = await self._access_token(force=refreshed)
             try:
                 async with self._client() as client:
                     response = await client.post(url, json=body, headers={
                         "Authorization": f"Bearer {token}", "Accept": "application/json",
                     })
             except httpx.HTTPError as exc:
+                if retries < self.settings.max_retries and not isinstance(exc, httpx.HTTPStatusError):
+                    retries += 1
+                    await asyncio.sleep(_backoff(retries))
+                    continue
                 raise LLMError(f"GigaChat недоступен: {type(exc).__name__}: {exc}{tls_hint(exc)}") from exc
-            if response.status_code == 401 and attempt == 0:
-                continue  # токен истёк раньше срока — получаем новый и повторяем
+            if response.status_code == 401 and not refreshed:
+                refreshed = True  # токен истёк раньше срока — получаем новый и повторяем
+                continue
+            if response.status_code in RETRY_STATUSES and retries < self.settings.max_retries:
+                retries += 1
+                await asyncio.sleep(_backoff(retries, response.headers.get("retry-after")))
+                continue
+            if response.status_code == 401:
+                raise LLMError("GigaChat отклонил токен доступа (401)")
             if response.status_code != 200:
                 raise LLMError(f"GigaChat ответил {response.status_code}: {response.text[:300]}")
             return response.json()
-        raise LLMError("GigaChat отклонил токен доступа (401)")
 
     def _completion(self, data: dict[str, Any]) -> tuple[Completion, dict[str, Any]]:
         message = data["choices"][0]["message"]
@@ -202,14 +229,11 @@ class GigaChatBackend:
         if message.get("function_call"):
             fc = message["function_call"]
             arguments = fc.get("arguments") or {}
-            if isinstance(arguments, str):
-                try:
-                    arguments = json.loads(arguments)
-                except json.JSONDecodeError:
-                    arguments = {}
             call = _tool_call(fc["name"], arguments)
             if message.get("functions_state_id"):
                 self._states[call.id] = message["functions_state_id"]
+                while len(self._states) > 1000:  # долгоживущий API-сервер: не копить состояние вечно
+                    self._states.pop(next(iter(self._states)))
             tool_calls = [call]
         normalized = SimpleNamespace(content=message.get("content") or "", tool_calls=tool_calls)
         completion = Completion(

@@ -11,7 +11,8 @@ def test_save_merges_sets_env_and_restricts_permissions(tmp_path, monkeypatch):
     path = secrets.save({"AITUNNEL_API_KEY": "sk-first-1234", "POLYMCP_MODEL": "gpt-6-luna"})
     secrets.save({"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_token_9999", "AITUNNEL_API_KEY": "  "})
 
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name != "nt":  # в Windows права задаются ACL, а не битами режима
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     text = path.read_text()
     assert 'AITUNNEL_API_KEY="sk-first-1234"' in text  # пустое значение не затирает сохранённое
     assert "GITHUB_PERSONAL_ACCESS_TOKEN" in text

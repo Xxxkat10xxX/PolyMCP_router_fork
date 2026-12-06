@@ -34,7 +34,7 @@ def client(tmp_path, fake_llm):
     settings = Settings(provider="aitunnel", api_key="dummy", base_url=fake_llm, model="fake", timeout=10,
                         max_retries=0, servers_config="", reasoning={})
     app = create_app(str(config), settings=settings, save_history=False)
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://localhost") as c:
         c.workspace = ws
         yield c
 
@@ -84,7 +84,7 @@ def test_unknown_model_and_api_key(client, monkeypatch):
 
 
 def test_official_openai_sdk_works(client):
-    sdk = OpenAI(api_key="x", base_url="http://testserver/v1", http_client=client)
+    sdk = OpenAI(api_key="x", base_url="http://localhost/v1", http_client=client)
     answer = sdk.chat.completions.create(model="polymcp", messages=[{"role": "user", "content": "Что в папке?"}])
     assert "README.md" in answer.choices[0].message.content
 
@@ -98,3 +98,44 @@ def test_build_query_keeps_short_context():
     assert query.endswith("Текущая задача: А что в первом?")
     assert "Ассистент: README.md и notes/" in query and "be nice" not in query
     assert build_query([ChatMessage(role="user", content="одна задача")]) == "одна задача"
+
+
+def test_browser_pages_cannot_drive_the_api(client):
+    body = json.dumps({"model": "polymcp", "messages": [{"role": "user", "content": "x"}]})
+    no_type = client.post("/v1/chat/completions", content=body, headers={"content-type": ""})
+    assert no_type.status_code == 415  # «простой» запрос из браузера без CORS
+    text_plain = client.post("/v1/chat/completions", content=body, headers={"content-type": "text/plain"})
+    assert text_plain.status_code == 415
+    foreign = client.post("/v1/chat/completions", content=body,
+                          headers={"content-type": "application/json", "origin": "https://evil.example"})
+    assert foreign.status_code == 403
+    rebinding = client.get("/v1/models", headers={"host": "evil.example"})
+    assert rebinding.status_code == 403  # DNS rebinding: чужое имя хоста без ключа
+
+
+def test_health_requires_key_when_set(client, monkeypatch):
+    monkeypatch.setenv("POLYMCP_API_KEY", "secret")
+    assert client.get("/health").status_code == 401
+    assert client.get("/health", headers={"Authorization": "Bearer secret"}).status_code == 200
+
+
+def test_bearer_scheme_is_required_and_case_insensitive(client, monkeypatch):
+    monkeypatch.setenv("POLYMCP_API_KEY", "secret")
+    assert client.get("/v1/models", headers={"Authorization": "bearer secret"}).status_code == 200
+    assert client.get("/v1/models", headers={"Authorization": "secret"}).status_code == 401
+    assert client.get("/v1/models", headers={"Authorization": "Basic secret"}).status_code == 401
+
+
+def test_stream_reports_pipeline_crash_instead_of_breaking(client, monkeypatch):
+    import polymcp.api as api_mod
+
+    async def boom(self, query, on_event=None):
+        raise RuntimeError("history disk full")
+
+    monkeypatch.setattr(api_mod.Router, "run", boom)
+    with client.stream("POST", "/v1/chat/completions", json={
+            "model": "polymcp", "stream": True, "messages": [{"role": "user", "content": "x"}]}) as r:
+        events = [line[6:] for line in r.iter_lines() if line.startswith("data: ")]
+    assert events[-1] == "[DONE]"
+    text = "".join(json.loads(e)["choices"][0]["delta"].get("content", "") for e in events[:-1])
+    assert "history disk full" in text

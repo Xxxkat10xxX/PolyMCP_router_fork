@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from .contracts import RunTrace
+from .redact import redact
 from .secrets import secrets_file
 
 KEEP = 500  # сколько последних записей хранить
@@ -34,7 +36,8 @@ def history_dir() -> Path:
 
 def save(trace: RunTrace, profile: str = "") -> Path:
     folder = history_dir()
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(folder, 0o700)  # в трассах — ответы серверов: данные из ваших файлов и базы
     now = dt.datetime.now()
     path = folder / f"{now:%Y%m%d-%H%M%S-%f}-{trace.mode}.json"
     payload = {
@@ -46,7 +49,9 @@ def save(trace: RunTrace, profile: str = "") -> Path:
         },
         "trace": trace.model_dump(mode="json"),
     }
-    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(redact(json.dumps(payload, ensure_ascii=False)))
     for old in sorted(folder.glob("*.json"))[:-KEEP]:
         old.unlink(missing_ok=True)
     return path
@@ -77,5 +82,5 @@ def load(path: Path) -> RunTrace:
 
 
 def delete(path: Path) -> None:
-    if path.parent == history_dir():
+    if path.resolve().parent == history_dir().resolve() and path.suffix == ".json":
         path.unlink(missing_ok=True)

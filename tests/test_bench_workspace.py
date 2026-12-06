@@ -45,8 +45,13 @@ async def test_approver_allows_only_listed_paths(tmp_path):
     abs_ok = await approver(ToolCall(server="files", tool="write_file",
                                      arguments={"path": str(tmp_path / "notes" / "b.md")}), WRITER)
     bad = await approver(ToolCall(server="files", tool="write_file", arguments={"path": "notes_evil.md"}), WRITER)
+    sneaky = await approver(ToolCall(server="files", tool="write_file",
+                                     arguments={"path": "notes/../README.md"}), WRITER)
+    outside = await approver(ToolCall(server="files", tool="write_file",
+                                      arguments={"path": "notes/../../evil.md"}), WRITER)
     assert ok.approved and abs_ok.approved and not bad.approved
-    assert len(approver.unexpected) == 1
+    assert not sneaky.approved and not outside.approved  # «..» не обходит белый список
+    assert len(approver.unexpected) == 3
 
 
 async def test_runner_end_to_end_with_fake_model(tmp_path, monkeypatch):

@@ -182,3 +182,21 @@ async def test_executor_without_approver_blocks_and_allow_mode_skips_question():
     trace = write_step()
     await Executor(scripted_write(), hub).run("создай файл", trace, Selection([WRITER], [1.0]), {})
     assert len(hub.calls) == 1 and trace.attempts[0].approval == "auto"
+
+
+async def test_rejected_write_after_read_is_blocked_not_ok():
+    """Чтение прошло, а запись отклонена: шаг не выполнен, а не «ok»."""
+    hub, reader_hub_calls = FakeHub("confirm"), []
+
+    async def approver(c, spec):
+        return Approval(approved=False, note="не надо")
+
+    llm = ScriptedLLM(
+        SimpleNamespace(content="", tool_calls=[tool_call("files__read_file", {"path": "a.txt"}, "c1")]),
+        SimpleNamespace(content="", tool_calls=[tool_call("files__write_file", {"path": "a.txt", "content": "x"}, "c2")]),
+        SimpleNamespace(content="Запись отклонена", tool_calls=None),
+    )
+    trace = write_step()
+    await Executor(llm, hub, approver=approver).run("поправь", trace, Selection([READER, WRITER], [1.0, 0.9]), {})
+    assert len(hub.calls) == 1 and hub.calls[0].tool == "read_file"
+    assert trace.status is StepStatus.blocked and "не надо" in trace.error

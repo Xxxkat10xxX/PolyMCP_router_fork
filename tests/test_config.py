@@ -15,7 +15,7 @@ def test_empty_values_fall_back_to_defaults(clean_env):
     clean_env.setenv("AITUNNEL_API_KEY", "sk-real")
     s = Settings.from_env()
     assert (s.provider, s.model, s.max_concurrency) == ("aitunnel", "gpt-6-luna", 0)
-    assert s.reasoning == {"planner": "minimal", "*": "none"}
+    assert s.reasoning == {"planner": "minimal", "baseline": "minimal", "*": "none"}  # baseline как planner
 
 
 def test_gigachat_defaults_and_per_agent_models(clean_env):
