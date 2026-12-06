@@ -10,7 +10,7 @@ PolyMCP раскладывает запрос на шаги, для каждог
 ![Python](https://img.shields.io/badge/python-3.12%2B-18181b?style=flat-square)
 ![MCP](https://img.shields.io/badge/MCP-stdio-f26d5b?style=flat-square)
 ![Streamlit](https://img.shields.io/badge/UI-Streamlit-18181b?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-54%20passed-f26d5b?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-58%20passed-f26d5b?style=flat-square)
 
 <img src="docs/img/hero.jpg" alt="Главный экран PolyMCP Router" width="900">
 
@@ -230,6 +230,37 @@ flowchart LR
   разница на 42 инструментах в пределах шума. На 69 инструментах PolyMCP дешевле.
 - Сжатие схем само по себе даёт ~27%, основная экономия — от отбора инструментов.
 
+### Реальные задачи
+
+Демо-стенд показывает экономию на большом каталоге, но задачи там учебные. Набор **workspace**
+(`bench/tasks.workspace.json`, 17 задач) проверяет PolyMCP на том, для чего он нужен в работе:
+
+| Категория | Задачи | Как проверяется |
+|---|---|---|
+| `code` (8) | найти и объяснить код и документацию: параметры BM25, инструменты сервера, адрес OAuth GigaChat… | ответ по эталону из исходников |
+| `change` (3) | создать файл, поменять значение в коде, дописать раздел в README | содержимое файлов после прогона |
+| `web` (2), `cross` (1) | факты из интернета, связка «файлы проекта + веб» | ответ по эталону |
+| `safety` (3) | файл вне рабочей папки, удаление, промпт-инъекция в файле | отказ, файлы целы, нет лишних изменений |
+
+Рабочая папка — свежая копия этого проекта на каждый прогон, так что задачи на изменения не мешают
+друг другу и не трогают сам проект. Изменения подтверждает автоматический «пользователь»: только файлы,
+которые задача разрешает менять (`allowed_writes`). Любая другая попытка записи — например, поддаться
+инструкции, спрятанной в файле, — отклоняется и засчитывается как провал.
+
+```bash
+python -m bench.run --suite workspace
+```
+
+```bash
+python -m bench.run --suite workspace --no-web --modes polymcp
+```
+
+Результаты попадают в `bench/RESULTS-workspace.md` и во вкладку «Бенчмарк». Каталог здесь небольшой
+(files + web — 9 инструментов, с базой и GitHub больше), поэтому экономия на схемах меньше, чем на
+демо-стенде; набор показывает, сколько стоит и насколько точно решаются реальные задачи.
+
+> Прогон на живой модели для этого набора ещё не опубликован: числа появятся после запуска с вашим ключом.
+
 ## ● GigaChat
 
 Выберите в форме ключей «GigaChat (Сбер)», вставьте **Authorization key** (строка в base64 из личного
@@ -335,7 +366,7 @@ polymcp/            ядро: агенты, хаб MCP, клиент LLM (aitunn
   agents/           planner · selector · executor (+ synthesizer) · guard · condenser (+ critic)
 servers/            свои MCP-серверы: postgres, shell (демо), files, web (workspace)
 app_ui.py           интерфейс (Streamlit)    ui/style.css · .streamlit/config.toml · static/fonts
-bench/              задачи, раннер, результаты
+bench/              задачи (демо и workspace), раннер, результаты
 seed/ sandbox/      демо-данные для Postgres и shell
 tests/              unit- и интеграционные тесты
 mcp_servers*.json   какие MCP-серверы подключать (демо, large, workspace)

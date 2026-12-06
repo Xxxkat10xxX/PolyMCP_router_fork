@@ -29,14 +29,15 @@ class MissingVariable(KeyError):
     pass
 
 
-def expand(value: str) -> str:
-    """${VAR} и ${VAR:-default}; ${PYTHON} — текущий интерпретатор."""
+def expand(value: str, environ: dict[str, str] | None = None) -> str:
+    """${VAR} и ${VAR:-default}; ${PYTHON} — текущий интерпретатор. environ — вместо os.environ."""
+    source = os.environ if environ is None else environ
 
     def repl(match: re.Match[str]) -> str:
         name, default = match.group(1), match.group(2)
         if name == "PYTHON":
             return sys.executable
-        env = os.environ.get(name)
+        env = source.get(name)
         if env:
             return env
         if default is not None:
@@ -152,8 +153,10 @@ class MCPHub:
     """Держит открытые сессии ко всем серверам. Использовать как async context manager."""
 
     def __init__(self, config_path: str | Path = "mcp_servers.json", call_timeout: float = 30.0,
-                 write_mode: str | None = None) -> None:
+                 write_mode: str | None = None, env: dict[str, str] | None = None) -> None:
+        """env — переменные поверх os.environ для этого хаба (например, своя WORKSPACE_DIR)."""
         self.server_configs, self.policy, self.base_dir = load_config(config_path)
+        self.extra_env = dict(env or {})
         if write_mode:
             self.policy = Policy(deny_tools=self.policy.deny_tools, write_mode=write_mode)
         self.call_timeout = call_timeout
@@ -184,11 +187,12 @@ class MCPHub:
         await self._stack.__aexit__(*exc_info)
 
     async def _connect(self, cfg: ServerConfig) -> None:
-        command = expand(cfg.command)
-        env = {**os.environ, **{k: expand(v) for k, v in cfg.env.items()}}
+        environ = {**os.environ, **self.extra_env}
+        command = expand(cfg.command, environ)
+        env = {**environ, **{k: expand(v, environ) for k, v in cfg.env.items()}}
         params = StdioServerParameters(
             command=command,
-            args=[expand(a) for a in cfg.args],
+            args=[expand(a, environ) for a in cfg.args],
             env=env,
             cwd=str(self.base_dir),
         )

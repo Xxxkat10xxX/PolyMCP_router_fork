@@ -201,11 +201,13 @@ def summary_table(summary: dict[str, Any]) -> pd.DataFrame:
 def render_benchmarks() -> None:
     files = sorted((ROOT / "bench" / "results").glob("latest-*.json"))
     if not files:
-        st.info("Результатов пока нет. Запустите: `python -m bench.run`")
+        st.info("Результатов пока нет. Запустите: `python -m bench.run` (демо) "
+                "или `python -m bench.run --suite workspace` (реальные задачи).")
         return
     for idx, path in enumerate(files):
         report = json.loads(path.read_text(encoding="utf-8"))
-        section(f"Каталог: {report['tool_count']} инструментов",
+        suite = "Реальные задачи" if report.get("suite") == "workspace" else "Демо-стенд"
+        section(f"{suite} · {report['tool_count']} инструментов",
                 f"{fmt_int(report['catalog_schema_tokens'])} токенов схем · {report['created_at'][:10]} · {report['model']}")
         summary = report["summary"]
         with st.container(key=f"pm_band_bench_{idx}"):
