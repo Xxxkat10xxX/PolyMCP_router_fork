@@ -54,7 +54,7 @@ PolyMCP показывает модели только 5 нужных инстр
 Нужен [Docker Desktop](https://www.docker.com/products/docker-desktop/).
 
 ```bash
-git clone -b claude/ecstatic-feynman-cv7w2m https://github.com/Xxxkat10xxX/PolyMCP_router_fork.git
+git clone -b main https://github.com/Xxxkat10xxX/PolyMCP_router_fork.git
 ```
 
 ```bash
