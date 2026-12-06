@@ -1,0 +1,61 @@
+{
+  "_comment": "Каталог для офлайн-оценки отбора инструментов: все серверы проекта, GitHub со всеми наборами инструментов. Серверы только отдают схемы: база, токен и сеть не нужны.",
+  "servers": {
+    "postgres": {
+      "description": "PostgreSQL database (read-only). Run SQL SELECTs, inspect schema, query plans, locks, table sizes.",
+      "command": "${PYTHON}",
+      "args": [
+        "../servers/postgres_server.py"
+      ],
+      "env": {
+        "DATABASE_URL": "${DATABASE_URL:-postgresql://bench:bench@127.0.0.1:1/bench}"
+      }
+    },
+    "shell": {
+      "description": "Sandboxed OS diagnostics: read and grep files, disk usage, processes, allow-listed commands.",
+      "command": "${PYTHON}",
+      "args": [
+        "../servers/shell_server.py"
+      ],
+      "env": {
+        "SHELL_SANDBOX_ROOT": "${SHELL_SANDBOX_ROOT:-../sandbox}"
+      }
+    },
+    "github": {
+      "description": "GitHub (official github-mcp-server, read-only, all toolsets).",
+      "command": "${GITHUB_MCP_BIN:-github-mcp-server}",
+      "args": [
+        "stdio",
+        "--read-only",
+        "--toolsets=all"
+      ],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN:-ghp_schema_only}"
+      },
+      "optional": true
+    },
+    "files": {
+      "description": "The user's working folder: list, find, search, read, create and edit files.",
+      "command": "${PYTHON}",
+      "args": [
+        "../servers/files_server.py"
+      ],
+      "env": {
+        "FILES_ROOT": "${WORKSPACE_DIR:-../workspace}"
+      }
+    },
+    "web": {
+      "description": "Web search and reading web pages as clean text.",
+      "command": "${PYTHON}",
+      "args": [
+        "../servers/web_server.py"
+      ],
+      "env": {
+        "WEB_ALLOW_PRIVATE": "0"
+      }
+    }
+  },
+  "policy": {
+    "write_mode": "confirm"
+  }
+}

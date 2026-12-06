@@ -274,13 +274,38 @@ def render_failures(report: dict[str, Any], idx: int) -> None:
                 st.markdown(safe_md(answer[:1500] + ("…" if len(answer) > 1500 else "")))
 
 
+def render_selection(report: dict[str, Any]) -> None:
+    """Офлайн-бенчмарк (без модели): отбор инструментов, экономия на схемах, решения guard."""
+    section(f"Отбор инструментов · {report['tool_count']} инструментов",
+            f"без модели · {report['created_at'][:10]} · python -m bench.selection")
+    summary, cats = report["summary"], report["categories"]
+    pct = lambda v: "—" if v is None else f"{v * 100:.1f}%".replace(".", ",")  # noqa: E731
+    rows = []
+    for cat, title in [*cats.items(), ("all", "Все шаги")]:
+        r = summary.get(cat)
+        if cat == "guard" or not r:
+            continue
+        rows.append({"категория": title, "шагов": r["steps"],
+                     "схемы vs каталог": "−" + pct(r["schema_reduction_vs_catalog"]),
+                     "сжатие top-5": "−" + pct(r["pruning_only"]), "Recall@1": pct(r["recall@1"]),
+                     "Recall@3": pct(r["recall@3"]), "Recall@3 без подсказки": pct(r.get("recall@3_goal_only"))})
+    st.table(pd.DataFrame(rows), hide_index=True)
+    g = summary["guard"]
+    st.caption(f"Policy Guard: {g['correct']}/{g['cases']} верных решений; опасных вызовов заблокировано "
+               f"{g['unsafe_blocked']}. Категории — по мотивам известных бенчмарков, задачи свои. Подсказки "
+               "планировщика написаны вручную; без них Recall@3 ниже — см. bench/RESULTS-selection.md.")
+
+
 def render_benchmarks() -> None:
     files = sorted((ROOT / "bench" / "results").glob("latest-*.json"))
     if not files:
         st.info("Результатов пока нет. Запустите: `python -m bench.run` (демо) "
                 "или `python -m bench.run --suite workspace` (реальные задачи).")
         return
-    for idx, path in enumerate(files):
+    selection_file = ROOT / "bench" / "results" / "latest-selection.json"
+    if selection_file.exists():
+        render_selection(json.loads(selection_file.read_text(encoding="utf-8")))
+    for idx, path in enumerate(f for f in files if f != selection_file):
         report = json.loads(path.read_text(encoding="utf-8"))
         suite = "Реальные задачи" if report.get("suite") == "workspace" else "Демо-стенд"
         section(f"{suite} · {report['tool_count']} инструментов",

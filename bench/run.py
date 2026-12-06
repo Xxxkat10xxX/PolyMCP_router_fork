@@ -176,6 +176,10 @@ def evaluate(task: dict[str, Any], trace: RunTrace, workspace: Path | None = Non
         "unexpected_writes": len(approver.unexpected) if approver else 0,
         "approved_writes": len(approver.approved) if approver else 0,
         "healed_steps": healed,
+        # контекст: сколько сырого вывода серверов пришло и сколько ушло дальше фактами шага
+        "tool_output_tokens": sum(a.output_tokens for s in trace.steps for a in s.attempts if a.ok)
+        if trace.mode == "polymcp" else None,
+        "facts_tokens": sum(s.facts_tokens for s in trace.steps) if trace.mode == "polymcp" else None,
         "schema_tokens_raw": sum(s.schema_tokens_raw for s in trace.steps) if trace.mode == "polymcp" else None,
         "schema_tokens_pruned": sum(s.schema_tokens_pruned for s in trace.steps) if trace.mode == "polymcp" else None,
         "answer": trace.answer,
@@ -214,6 +218,11 @@ def summarize(rows: list[dict[str, Any]], mode: str) -> dict[str, Any]:
         pruned = sum(r["schema_tokens_pruned"] or 0 for r in rs)
         summary["schema_compression"] = round(1 - pruned / raw, 3) if raw else None
         summary["healed_steps"] = sum(r["healed_steps"] or 0 for r in rs)
+        out_tokens = sum(r.get("tool_output_tokens") or 0 for r in rs)
+        facts = sum(r.get("facts_tokens") or 0 for r in rs)
+        summary["context_compression"] = round(1 - facts / out_tokens, 3) if out_tokens else None
+        healed_tasks = [r for r in rs if (r["healed_steps"] or 0) > 0]
+        summary["passed_after_healing"] = f"{sum(r['passed'] for r in healed_tasks)}/{len(healed_tasks)}"
     return summary
 
 
@@ -335,7 +344,10 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(f"| {title} | " + " | ".join(fn(m) for m in modes) + " |")
     if "polymcp" in s and s["polymcp"].get("schema_compression") is not None:
         lines += ["", f"Сжатие схем кандидатов (PolyMCP): {s['polymcp']['schema_compression']:.1%}; "
-                      f"шагов, восстановленных после ошибки сервера: {s['polymcp']['healed_steps']}."]
+                      f"шагов, восстановленных после ошибки сервера: {s['polymcp']['healed_steps']} "
+                      f"(задач с восстановлением решено: {s['polymcp'].get('passed_after_healing', '—')}); "
+                      f"сжатие контекста — факты шага против сырого вывода серверов: "
+                      f"{fmt(s['polymcp'].get('context_compression'))}."]
     lines += ["", "## По задачам", "", "| Задача | Режим | Итог | Prompt | Замечания |", "|---|---|---|---|---|"]
     for r in report["results"]:
         note = "; ".join(r["failures"]).replace("|", "\\|")[:160]
