@@ -12,6 +12,7 @@ import datetime as dt
 import decimal
 import json
 import os
+import re
 from typing import Any
 
 import psycopg
@@ -20,6 +21,15 @@ from mcp.types import ToolAnnotations
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 MAX_ROWS_CAP = 500
+# Функции, которые даже в read-only транзакции читают файлы сервера, ходят в другие базы,
+# меняют настройки сессии или подвешивают соединение. Суперпользователю они доступны.
+DANGEROUS_SQL = re.compile(
+    r"\b(pg_read_file|pg_read_binary_file|pg_ls_\w+|pg_stat_file|lo_import|lo_export|lo_get|lo_open|"
+    r"dblink\w*|set_config|pg_sleep\w*|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|"
+    r"pg_rotate_logfile|pg_promote|copy|current_setting|pg_file_\w+)\b",
+    re.IGNORECASE,
+)
+_SQL_STRING = re.compile(r"'(?:[^']|'')*'")
 
 mcp = FastMCP("postgres", log_level="WARNING")
 
@@ -71,6 +81,9 @@ def _single_statement(sql: str) -> str:
         raise ValueError("SQL is empty")
     if ";" in stripped:
         raise ValueError("Only a single SQL statement is allowed")
+    match = DANGEROUS_SQL.search(_SQL_STRING.sub("''", stripped))
+    if match:
+        raise PermissionError(f"Function or command {match.group(0)!r} is not allowed")
     return stripped
 
 

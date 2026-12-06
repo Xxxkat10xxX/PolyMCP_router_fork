@@ -5,6 +5,9 @@
 пропускает их только в режимах write_mode=confirm (с подтверждением) или allow.
 Удаления файлов нет намеренно.
 
+Файлы с секретами (.env, ключи SSH, .polymcp/ с ключами PolyMCP, .git/ и т. п.) не читаются,
+не ищутся, не показываются в списках и не перезаписываются: их содержимое ушло бы модели.
+
 Ответы короткие: номера строк, обрезка длинных файлов и списков — чтобы модель
 получала только нужный кусок, а не весь проект.
 
@@ -27,6 +30,15 @@ MODIFY = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHin
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache",
              ".idea", ".vscode", "dist", "build", ".next", ".tox", "target"}
+# Файлы и папки, содержимое которых нельзя отдавать модели: ключи, токены, пароли, git-конфиг.
+SECRET_DIRS = {".git", ".polymcp", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config"}
+SECRET_FILES = [
+    ".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "*.jks",
+    "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".netrc", ".npmrc", ".pypirc", ".pgpass",
+    ".git-credentials", "credentials", "credentials.*", "secrets.*", "*.secret", "*.secrets",
+    "*.tfstate", "*.tfstate.*", ".htpasswd",
+]
+NOT_SECRET = {".env.example", ".env.sample", ".env.template"}
 MAX_READ_LINES = 400
 MAX_FILE_BYTES = 2_000_000
 MAX_LIST = 300
@@ -42,15 +54,45 @@ def _root() -> Path:
     root = Path(value).expanduser().resolve()
     if not root.is_dir():
         raise RuntimeError(f"FILES_ROOT {value!r} is not a directory")
+    if root == Path(root.anchor):
+        raise RuntimeError("FILES_ROOT must not be the filesystem root")
     return root
+
+
+def is_secret(path: Path, root: Path | None = None) -> bool:
+    """Путь ведёт к файлу или в папку с секретами (проверяются все части пути от корня)."""
+    root = root or _root()
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        parts = path.parts
+    if any(part in SECRET_DIRS for part in parts[:-1]):
+        return True
+    name = parts[-1] if parts else ""
+    if name in NOT_SECRET:
+        return False
+    return name in SECRET_DIRS or any(fnmatch.fnmatch(name.lower(), pattern) for pattern in SECRET_FILES)
+
+
+def _inside(path: Path, root: Path) -> bool:
+    resolved = path.resolve()
+    return resolved == root or root in resolved.parents
+
+
+def _hidden(path: Path, root: Path) -> bool:
+    """Не показывать: секрет по имени, ссылка на секрет или ссылка за пределы рабочей папки."""
+    return is_secret(path, root) or not _inside(path, root) or is_secret(path.resolve(), root)
 
 
 def _resolve(path: str, must_exist: bool = True) -> Path:
     root = _root()
     raw = Path(path or ".").expanduser()
-    candidate = (raw if raw.is_absolute() else root / raw).resolve()
+    joined = raw if raw.is_absolute() else root / raw
+    candidate = joined.resolve()
     if candidate != root and root not in candidate.parents:
         raise PermissionError(f"Path {path!r} is outside the workspace")
+    if is_secret(candidate, root) or (joined.is_absolute() and is_secret(Path(os.path.normpath(joined)), root)):
+        raise PermissionError(f"{path!r} may contain secrets (keys, tokens, passwords); access is blocked")
     if must_exist and not candidate.exists():
         raise FileNotFoundError(f"{path!r} does not exist in the workspace")
     return candidate
@@ -61,11 +103,14 @@ def _rel(path: Path) -> str:
 
 
 def _walk(base: Path):
-    """Файлы под base, без служебных каталогов, в стабильном порядке."""
+    """Файлы под base без служебных каталогов, секретов и симлинков наружу, в стабильном порядке."""
+    root = _root()
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
         for name in sorted(filenames):
-            yield Path(dirpath) / name
+            path = Path(dirpath) / name
+            if not _hidden(path, root):
+                yield path
 
 
 def _read_text(path: Path) -> str:
@@ -86,10 +131,14 @@ def list_dir(path: str = ".", depth: int = 1) -> str:
     depth = max(1, min(depth, 4))
     lines: list[str] = []
 
+    root = _root()
+
     def visit(folder: Path, level: int) -> None:
         for entry in sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
             if len(lines) >= MAX_LIST:
                 return
+            if _hidden(entry, root):
+                continue  # секреты и симлинки наружу не показываем
             if entry.is_dir():
                 if entry.name in SKIP_DIRS or entry.name.startswith("."):
                     continue
@@ -165,7 +214,7 @@ def write_file(path: str, content: str, overwrite: bool = False) -> str:
         raise IsADirectoryError(f"{path!r} is a directory")
     existed = file.exists()
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(content, encoding="utf-8")
+    file.write_bytes(content.encode("utf-8"))  # байты как есть: без подмены \n на \r\n в Windows
     return f"{'Overwrote' if existed else 'Created'} {_rel(file)} ({len(content.splitlines())} lines)"
 
 
@@ -173,12 +222,19 @@ def write_file(path: str, content: str, overwrite: bool = False) -> str:
 def edit_file(path: str, old_text: str, new_text: str) -> str:
     """Replace an exact fragment of a text file. old_text must occur exactly once (include surrounding lines)."""
     file = _resolve(path)
-    text = _read_text(file)
+    _read_text(file)  # проверки размера и бинарности
+    try:
+        text = file.read_bytes().decode("utf-8")  # строго: иначе запись испортила бы другую кодировку
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{_rel(file)} is not UTF-8 text; editing it would corrupt it") from exc
     count = text.count(old_text) if old_text else 0
+    if count == 0 and old_text and "\r\n" in text and "\r\n" not in old_text:  # переводы строк Windows
+        old_text, new_text = old_text.replace("\n", "\r\n"), new_text.replace("\n", "\r\n")
+        count = text.count(old_text)
     if count != 1:
         raise ValueError(f"old_text occurs {count} times in {_rel(file)}; it must occur exactly once")
     start_line = text[: text.index(old_text)].count("\n") + 1
-    file.write_text(text.replace(old_text, new_text, 1), encoding="utf-8")
+    file.write_bytes(text.replace(old_text, new_text, 1).encode("utf-8"))
     return (f"Edited {_rel(file)} at line {start_line}: "
             f"-{len(old_text.splitlines())} +{len(new_text.splitlines())} lines")
 

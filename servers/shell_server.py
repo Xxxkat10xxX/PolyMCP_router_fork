@@ -24,6 +24,10 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotent
 
 # Команды, которые ничего не меняют. Аргументы-пути проверяются отдельно.
 ALLOWED_COMMANDS = {"ls", "cat", "head", "tail", "wc", "grep", "df", "du", "uptime", "ps", "date", "free", "uname"}
+# У ps есть флаги, печатающие окружение процессов (e, eww, -o environ…), а там могут быть ключи.
+# Поэтому ps принимает только эти аргументы.
+PS_ALLOWED_ARGS = {"-e", "-A", "-f", "-ef", "-eF", "-ely", "aux", "ax", "-aux", "u", "x", "a",
+                   "--sort=-pcpu", "--sort=-pmem", "-H", "--forest"}
 MAX_OUTPUT_CHARS = 20_000
 
 mcp = FastMCP("shell", log_level="WARNING")
@@ -80,7 +84,11 @@ def grep_files(pattern: str, path: str = "logs", ignore_case: bool = True, max_m
     """Search files under a path for a regular expression; returns file:line: text matches."""
     target = _safe_path(path)
     regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
-    files = [target] if target.is_file() else sorted(p for p in target.rglob("*") if p.is_file())
+    root = _root()
+    files = [target] if target.is_file() else sorted(
+        p for p in target.rglob("*")
+        if p.is_file() and (p.resolve() == root or root in p.resolve().parents)  # симлинки наружу — мимо
+    )
     matches: list[str] = []
     for file in files:
         with file.open(encoding="utf-8", errors="replace") as fh:
@@ -130,12 +138,16 @@ def run_command(command: str) -> str:
     argv = shlex.split(command)
     if not argv or argv[0] not in ALLOWED_COMMANDS:
         raise PermissionError(f"Command not allowed. Allowed: {sorted(ALLOWED_COMMANDS)}")
+    if argv[0] == "ps":
+        bad = [a for a in argv[1:] if a not in PS_ALLOWED_ARGS]
+        if bad:
+            raise PermissionError(f"ps arguments not allowed: {bad}; allowed: {sorted(PS_ALLOWED_ARGS)}")
     for arg in argv[1:]:
         if arg.startswith("-"):
             if "/" in arg or ".." in arg:
                 raise PermissionError(f"Paths inside options are not allowed: {arg!r}")
-        elif "/" in arg or ".." in arg:
-            _safe_path(arg)
+        elif "/" in arg or ".." in arg or (_root() / arg).exists() or (_root() / arg).is_symlink():
+            _safe_path(arg)  # и симлинк внутри песочницы не должен вести наружу
     result = subprocess.run(argv, cwd=_root(), capture_output=True, text=True, timeout=10)
     output = result.stdout + (f"\n[stderr]\n{result.stderr}" if result.stderr else "")
     if result.returncode not in (0, 1):  # grep returns 1 when nothing matched

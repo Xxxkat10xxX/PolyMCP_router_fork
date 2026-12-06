@@ -36,6 +36,7 @@ from .contracts import RunTrace
 from .hub import MCPHub
 from .llm import LLM
 from .pipeline import Router
+from .redact import redact
 
 MODELS = {"polymcp": "polymcp", "polymcp-baseline": "baseline"}
 CONTEXT_TURNS = 6  # сколько прошлых реплик диалога передавать как контекст
@@ -60,7 +61,8 @@ def text_of(message: ChatMessage) -> str:
     if isinstance(message.content, str):
         return message.content
     if isinstance(message.content, list):
-        return "\n".join(str(p.get("text", "")) for p in message.content if p.get("type") == "text")
+        return "\n".join(str(p.get("text", "")) for p in message.content
+                         if isinstance(p, dict) and p.get("type") == "text")
     return ""
 
 
@@ -107,6 +109,33 @@ def create_app(config: str | None = None, write_mode: str | None = None,
 
     app = FastAPI(title="PolyMCP Router API", version="0.2.0", lifespan=lifespan)
 
+    @app.middleware("http")
+    async def browser_guard(request: Request, call_next):
+        """Защита от сайтов, открытых в браузере пользователя.
+
+        - POST только с Content-Type: application/json: такой запрос браузер не пошлёт на чужой адрес
+          без CORS-preflight, а CORS мы не разрешаем (без заголовка FastAPI тоже разобрал бы JSON);
+        - запрос с Origin чужого сайта отклоняется (разрешённые — POLYMCP_API_ALLOWED_ORIGINS);
+        - без ключа API принимает только Host вида localhost / 127.0.0.1 — от DNS rebinding.
+        """
+        def deny(status: int, message: str) -> JSONResponse:
+            return JSONResponse({"error": {"message": message, "type": "invalid_request_error", "code": status}},
+                                status_code=status)
+
+        origin = request.headers.get("origin")
+        allowed = {o.strip() for o in os.getenv("POLYMCP_API_ALLOWED_ORIGINS", "").split(",") if o.strip()}
+        if origin and origin not in allowed:
+            return deny(403, f"Запросы со страниц браузера ({origin}) запрещены")
+        if request.method == "POST":
+            ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                return deny(415, "Нужен Content-Type: application/json")
+        if not os.getenv("POLYMCP_API_KEY", "").strip():
+            host = request.headers.get("host", "").rsplit(":", 1)[0].strip("[]").lower()
+            if host not in ("localhost", "127.0.0.1", "::1"):
+                return deny(403, "Без POLYMCP_API_KEY API принимает запросы только на localhost")
+        return await call_next(request)
+
     def check_key(request: Request) -> None:
         expected = os.getenv("POLYMCP_API_KEY", "").strip()
         if not expected:
@@ -120,7 +149,7 @@ def create_app(config: str | None = None, write_mode: str | None = None,
         return JSONResponse({"error": {"message": exc.detail, "type": "invalid_request_error", "code": exc.status_code}},
                             status_code=exc.status_code)
 
-    @app.get("/health")
+    @app.get("/health", dependencies=[Depends(check_key)])
     async def health() -> dict[str, Any]:
         return {"status": "ok", "config": Path(state.config).name, "servers": state.hub.servers,
                 "unavailable": state.hub.unavailable, "tools": len(state.hub.tools),
@@ -132,16 +161,20 @@ def create_app(config: str | None = None, write_mode: str | None = None,
                                            for m in MODELS]}
 
     async def run(query: str, model: str) -> RunTrace:
-        if MODELS[model] == "baseline":
-            trace = await run_baseline(state.hub, state.llm, query)
-        else:
-            trace = await Router(state.hub, state.llm).run(query)
+        try:
+            if MODELS[model] == "baseline":
+                trace = await run_baseline(state.hub, state.llm, query)
+            else:
+                trace = await Router(state.hub, state.llm).run(query)
+        except Exception as exc:  # noqa: BLE001 — клиент получает причину, а не обрыв соединения
+            trace = RunTrace(query=query, mode=MODELS[model], model=state.llm.label,
+                             error=redact(f"{type(exc).__name__}: {exc}"))
         if save_history:
             history.save(trace, "API")
         return trace
 
     def completion(trace: RunTrace, model: str, rid: str, created: int) -> dict[str, Any]:
-        content = trace.answer or (f"Не удалось выполнить задачу: {trace.error}" if trace.error else "")
+        content = redact(trace.answer or (f"Не удалось выполнить задачу: {trace.error}" if trace.error else ""))
         return {
             "id": rid, "object": "chat.completion", "created": created, "model": model,
             "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
@@ -201,7 +234,13 @@ def main() -> None:
     parser.add_argument("--config", help="профиль серверов (по умолчанию «Мой профиль» из .polymcp/servers.json)")
     parser.add_argument("--write-mode", choices=["deny", "allow"],
                         help="изменения: deny (по умолчанию) или allow — без подтверждения")
+    parser.add_argument("--allow-no-key", action="store_true",
+                        help="разрешить внешний адрес без POLYMCP_API_KEY (только если порт закрыт иначе)")
     args = parser.parse_args()
+    loopback = args.host in ("127.0.0.1", "localhost", "::1")
+    if not loopback and not os.getenv("POLYMCP_API_KEY", "").strip() and not args.allow_no_key:
+        parser.error(f"--host {args.host} открывает API в сеть: задайте POLYMCP_API_KEY "
+                     "(или --allow-no-key, если доступ закрыт иначе)")
 
     import uvicorn
 

@@ -64,7 +64,8 @@ def _read_user() -> dict[str, Any]:
 
 def _write(path: Path, data: dict[str, Any]) -> None:
     """Атомарная запись с правами 600: в env серверов могут быть токены."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path.parent, 0o700)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".servers-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:

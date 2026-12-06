@@ -6,3 +6,11 @@ __pycache__
 .pytest_cache
 bench/results/run-*.json
 .polymcp
+# ключи и личные данные не должны попасть в образ
+.env.*
+!.env.example
+*.pem
+*.key
+workspace/*
+!workspace/README.md
+.claude

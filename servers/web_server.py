@@ -95,7 +95,7 @@ def _check_url(url: str) -> str:
             raise ValueError(f"Cannot resolve {parsed.hostname}: {exc}") from exc
         for info in infos:
             ip = ipaddress.ip_address(info[4][0])
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            if not ip.is_global or ip.is_multicast or ip.is_loopback or ip.is_link_local or ip.is_reserved:
                 raise PermissionError(f"{parsed.hostname} resolves to a private address; blocked")
     return parsed.geturl()
 

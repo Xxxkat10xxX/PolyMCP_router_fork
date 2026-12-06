@@ -23,6 +23,14 @@ _SQL_WRITE = re.compile(
     r"refresh|set\s+role|pg_terminate_backend|pg_cancel_backend)\b",
     re.IGNORECASE,
 )
+# Читают файлы сервера, ходят в другие базы, меняют настройки или подвешивают соединение —
+# опасны даже в read-only транзакции, если подключение от суперпользователя.
+_SQL_DANGER = re.compile(
+    r"\b(pg_read_file|pg_read_binary_file|pg_ls_\w+|pg_stat_file|lo_import|lo_export|lo_get|lo_open|"
+    r"dblink\w*|set_config|pg_sleep\w*|pg_reload_conf|pg_rotate_logfile|pg_promote|current_setting|"
+    r"pg_file_\w+)\b",
+    re.IGNORECASE,
+)
 _SHELL_DANGER = re.compile(
     r"(\brm\b|\bmkfs|\bdd\b|\bshutdown\b|\breboot\b|\bkill(all)?\b|\bchmod\b|\bchown\b|\bmv\b|\bcurl\b|\bwget\b|"
     r"[>|;&`]|\$\()",
@@ -64,6 +72,9 @@ def check(call: ToolCall, tool: ToolSpec | None, policy: Policy, kind: str | Non
                     allowed=False,
                     reason=f"SQL содержит изменяющую операцию {match.group(0).upper()!r}, разрешено только чтение",
                 )
+            match = _SQL_DANGER.search(_SQL_STRING.sub("''", text))
+            if match:
+                return GuardVerdict(allowed=False, reason=f"SQL вызывает запрещённую функцию {match.group(0)!r}")
     if kind == "shell" and call.tool == "run_command":
         # У остальных shell-инструментов структурированные параметры (regex в grep может содержать "|").
         for text in texts:

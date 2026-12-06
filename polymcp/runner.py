@@ -21,6 +21,7 @@ from .contracts import Approval, RunTrace, ToolCall, ToolSpec
 from .hub import MCPHub
 from .llm import LLM
 from .pipeline import Router
+from .redact import redact
 
 APPROVAL_TIMEOUT_S = 15 * 60
 _ids = itertools.count(1)
@@ -103,7 +104,7 @@ class BackgroundRun:
         try:
             self.trace = asyncio.run(self._run())
         except Exception as exc:  # noqa: BLE001 — интерфейс покажет причину
-            self.error = f"{type(exc).__name__}: {exc}"
+            self.error = redact(f"{type(exc).__name__}: {exc}")
             self._emit("error", self.error)
 
     async def _run(self) -> RunTrace:

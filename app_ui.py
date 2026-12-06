@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import hashlib
 import html
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -60,6 +62,16 @@ def esc(value: Any) -> str:
     return html.escape(str(value))
 
 
+def safe_md(value: Any) -> str:
+    """Текст от модели или сервера для st.markdown/caption: без картинок.
+
+    Картинку браузер загружает сам, без клика, поэтому ![](https://…/?данные) в ответе — готовый
+    канал утечки, если модель поддалась инъекции из файла или веб-страницы. Картинки превращаются
+    в обычные ссылки, HTML и так не рендерится (unsafe_allow_html выключен).
+    """
+    return str(value).replace("![", "[")
+
+
 def section(title: str, note: str = "") -> None:
     extra = f'<span class="pm-count">{esc(note)}</span>' if note else ""
     st.markdown(f'<div class="pm-section"><h3>{esc(title)}</h3>{extra}</div>', unsafe_allow_html=True)
@@ -74,7 +86,7 @@ def config_stamp(path: Path) -> str:
     mtime = path.stat().st_mtime if path.exists() else 0
     env = "|".join(os.getenv(k, "") for k in ("WORKSPACE_DIR", "WORKSPACE_DATABASE_URL",
                                                "GITHUB_PERSONAL_ACCESS_TOKEN", "POLYMCP_WRITE_MODE"))
-    return f"{mtime}|{env}"
+    return f"{mtime}|{hashlib.sha256(env.encode()).hexdigest()[:16]}"  # сами значения в кеш не кладём
 
 
 @st.cache_data(ttl=300, show_spinner="Подключаюсь к MCP-серверам…")
@@ -129,7 +141,7 @@ def metric_cards(trace: RunTrace, band_key: str | None) -> None:  # noqa: D401
 
 def render_trace(trace: RunTrace, compact: bool, key: str = "run") -> None:
     if trace.error:
-        st.error(f"Ошибка: {trace.error}")
+        st.error(f"Ошибка: {safe_md(trace.error)}")
 
     with st.container(key=f"pm_answer_{key}_{trace.mode}"):
         state = "ПОЛНЫЙ" if trace.complete else "НЕПОЛНЫЙ"
@@ -139,21 +151,21 @@ def render_trace(trace: RunTrace, compact: bool, key: str = "run") -> None:
             f'<span class="pm-eyebrow">{state}</span></div>',
             unsafe_allow_html=True,
         )
-        st.markdown(trace.answer or "—")
+        st.markdown(safe_md(trace.answer) or "—")
         if trace.critic_note and not trace.complete:
-            st.caption(f"Критик: не хватает — {trace.critic_note}")
+            st.caption(f"Критик: не хватает — {safe_md(trace.critic_note)}")
 
     metric_cards(trace, None if compact else f"pm_band_{key}_{trace.mode}")
 
     if trace.mode == "polymcp" and trace.steps:
         section("Граф плана", f"{len(trace.steps)} шагов")
         if trace.plan_reasoning:
-            st.caption(trace.plan_reasoning)
+            st.caption(safe_md(trace.plan_reasoning))
         st.graphviz_chart(plan_graph(trace.steps), width="stretch")
 
     section("Шаги" if trace.mode == "polymcp" else "Вызовы", f"{len(trace.tools_called)} вызовов инструментов")
     for s in trace.steps:
-        title = f"{STATUS_LABEL[s.status]} · [{s.step.id}] {s.step.server.upper()} — {s.step.goal}"
+        title = f"{STATUS_LABEL[s.status]} · [{s.step.id}] {s.step.server.upper()} — {safe_md(s.step.goal)}"
         with st.expander(title, expanded=s.status is not StepStatus.ok):
             if trace.mode == "polymcp":
                 st.caption(
@@ -161,14 +173,14 @@ def render_trace(trace: RunTrace, compact: bool, key: str = "run") -> None:
                     f"схемы {s.schema_tokens_raw} → {s.schema_tokens_pruned} ток"
                 )
             if s.error:
-                st.warning(s.error)
+                st.warning(safe_md(s.error))
             for i, a in enumerate(s.attempts, 1):
                 state = {"approved": "ok · подтверждено", "rejected": "отклонено"}.get(a.approval) \
                     if a.approval in ("approved", "rejected") else ("ok" if a.ok else "ошибка")
                 st.markdown(f"**Вызов {i}** · {state} · `{describe_call(a.call)[:400]}` · {a.latency_ms} мс")
                 st.code(a.output[:3000] + ("…" if len(a.output) > 3000 else ""), language="json")
             if s.facts and trace.mode == "polymcp":
-                st.markdown(f"**Факты:** {s.facts}")
+                st.markdown(f"**Факты:** {safe_md(s.facts)}")
 
     if trace.usage:
         section("Расход по агентам")
@@ -276,7 +288,7 @@ def approval_card(run: BackgroundRun, request: ApprovalRequest, key: str) -> Non
             f'<div class="pm-panel-head"><span class="pm-eyebrow"><span class="pm-dot"></span>'
             f'Подтвердите изменение{esc(warn)}</span></div>', unsafe_allow_html=True)
         st.markdown(f"**{esc(request.call.server)}.{esc(request.call.tool)}** — "
-                    f"{esc(request.spec.description[:200])}")
+                    f"{safe_md(esc(request.spec.description[:200]))}")
         call_preview(request)
         note_key = f"pm_note_{key}_{request.id}"
         st.text_input("Причина отказа (необязательно, модель её увидит)", key=note_key)
@@ -304,7 +316,7 @@ def live_runs() -> None:
             with st.status("Выполняю…" if not run.done else "Готово", expanded=True,
                            state="running" if not run.done else "complete"):
                 for line in lines[-14:]:
-                    st.markdown(line)
+                    st.markdown(safe_md(line))
             if run.pending is not None:
                 approval_card(run, run.pending, run.mode)
     if st.button("Отменить задачу", key="pm_cancel"):
@@ -313,13 +325,19 @@ def live_runs() -> None:
 
 
 def save_uploads(files: list[Any]) -> list[str]:
+    """Кладёт вложения в рабочую папку, в uploads/. Имена очищаются: без путей, скрытых файлов и
+    перезаписи — существующий файл получает суффикс."""
     target = profiles.workspace_dir() / "uploads"
     target.mkdir(parents=True, exist_ok=True)
     saved = []
     for upload in files:
-        name = Path(upload.name).name  # без путей из имени файла
-        (target / name).write_bytes(upload.getbuffer())
-        saved.append(f"uploads/{name}")
+        name = re.sub(r"[^\w.\- ]+", "_", Path(upload.name.replace("\\", "/")).name).strip(" .") or "file"
+        stem, suffix = Path(name).stem, Path(name).suffix
+        candidate, n = target / name, 1
+        while candidate.exists():
+            candidate, n = target / f"{stem}-{n}{suffix}", n + 1
+        candidate.write_bytes(upload.getbuffer())
+        saved.append(f"uploads/{candidate.name}")
     return saved
 
 
@@ -351,7 +369,7 @@ def render_history() -> None:
     if cols[1].button("Удалить", key="pm_hist_delete"):
         history.delete(entry.path)
         st.rerun()
-    st.markdown(f"**Задача:** {trace.query}")
+    st.markdown(f"**Задача:** {safe_md(trace.query)}")
     render_trace(trace, compact=False, key="hist")
 
 
@@ -377,10 +395,16 @@ def render_servers(profile: profiles.Profile, info: dict[str, Any]) -> None:
                                help="Пусто — не менять. В Docker база на вашем компьютере: host.docker.internal.")
         forget_db = st.checkbox("Отключить базу", value=False) if db_now else False
         if st.form_submit_button("Сохранить"):
-            if ws_dir.strip() and not Path(ws_dir.strip()).expanduser().is_dir():
+            folder = Path(ws_dir.strip()).expanduser().resolve() if ws_dir.strip() else None
+            if folder is not None and not folder.is_dir():
                 st.error(f"Папка {ws_dir!r} не найдена.")
+            elif folder is not None and (folder == Path(folder.anchor) or folder == Path.home().resolve()):
+                st.error("Корень диска и домашняя папка целиком слишком широки: модель видела бы все ваши "
+                         "файлы. Укажите папку проекта или документов.")
             else:
-                secrets.save({"WORKSPACE_DIR": ws_dir, "WORKSPACE_DATABASE_URL": db_url})
+                secrets.save({"WORKSPACE_DIR": str(folder) if folder else "", "WORKSPACE_DATABASE_URL": db_url})
+                if folder is None and ws_now and not IN_DOCKER:
+                    secrets.forget("WORKSPACE_DIR")  # пустое поле — вернуть папку по умолчанию
                 if forget_db:
                     secrets.forget("WORKSPACE_DATABASE_URL")
                 st.rerun()
@@ -390,7 +414,7 @@ def render_servers(profile: profiles.Profile, info: dict[str, Any]) -> None:
         tools = info["tools"][name]
         writing = sum(1 for _, w in tools if w)
         with st.expander(f"● {name} · {count} инструментов" + (f" · {writing} изменяют данные" if writing else "")):
-            st.caption(info["descriptions"].get(name, ""))
+            st.caption(safe_md(info["descriptions"].get(name, "")))
             st.markdown(" · ".join(f"`{t}`" + (" ✎" if w else "") for t, w in tools))
     for name, reason in info["unavailable"].items():
         st.markdown(f"○ **{esc(name)}** — недоступен: {esc(reason)}")
@@ -621,7 +645,7 @@ with st.sidebar:
             reason = "нет GitHub-токена — добавьте его в «Ключи и модель»"
         elif "WORKSPACE_DATABASE_URL" in reason:
             reason = "база не указана — вкладка «Серверы»"
-        st.caption(f"{name}: {reason}")
+        st.caption(f"{name}: {safe_md(reason)}")
     st.markdown(
         f'<div class="pm-note">Каталог: {info["tool_count"]} инструментов, {fmt_int(info["catalog_tokens"])} токенов схем.'
         f'<br>Модель: <code>{esc(settings.provider)} · {esc(settings.model)}</code>'
@@ -693,7 +717,7 @@ with tab_run:
                 with column:
                     section("PolyMCP Router" if run.mode == "polymcp" else "Baseline")
                     if run.trace is None:
-                        st.error(f"Задача не выполнена: {run.error}")
+                        st.error(f"Задача не выполнена: {safe_md(run.error)}")
                     else:
                         render_trace(run.trace, compact=len(runs) > 1)
 

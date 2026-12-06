@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
@@ -13,6 +15,23 @@ secrets.load_into_env()  # ключи, сохранённые через UI, г�
 
 class ConfigError(RuntimeError):
     pass
+
+
+def plaintext_key_risk(url: str) -> bool:
+    """http:// на внешний адрес: ключ ушёл бы по сети открытым текстом.
+
+    http разрешён для localhost и локальной сети (своя модель на соседнем компьютере)."""
+    parsed = urlparse(url)
+    if parsed.scheme != "http":
+        return False
+    host = (parsed.hostname or "").lower()
+    if host in ("localhost", "host.docker.internal") or host.endswith(".local"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return not (ip.is_loopback or ip.is_private)
 
 
 PROVIDERS = ("aitunnel", "gigachat")
@@ -61,6 +80,12 @@ class Settings:
             api_key = os.getenv("AITUNNEL_API_KEY", "").strip()
             base_url = _env("AITUNNEL_BASE_URL", "https://api.aitunnel.ru/v1/")
             missing = "AITUNNEL_API_KEY"
+        auth_url = _env("GIGACHAT_AUTH_URL", GIGACHAT_AUTH_URL)
+        if provider == "gigachat" and plaintext_key_risk(auth_url):
+            raise ConfigError(f"Адрес авторизации {auth_url} без https: ключ ушёл бы открытым текстом.")
+        if plaintext_key_risk(base_url):
+            raise ConfigError(f"Адрес API {base_url} без https: ключ ушёл бы по сети открытым текстом. "
+                              "Используйте https:// (http допустим только для localhost и локальной сети).")
         if not api_key or api_key.startswith("your_"):
             raise ConfigError(
                 f"{missing} не задан. Укажите ключ в интерфейсе (streamlit run app_ui.py) "

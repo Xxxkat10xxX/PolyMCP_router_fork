@@ -210,6 +210,8 @@ class GigaChatBackend:
             call = _tool_call(fc["name"], arguments)
             if message.get("functions_state_id"):
                 self._states[call.id] = message["functions_state_id"]
+                while len(self._states) > 1000:  # долгоживущий API-сервер: не копить состояние вечно
+                    self._states.pop(next(iter(self._states)))
             tool_calls = [call]
         normalized = SimpleNamespace(content=message.get("content") or "", tool_calls=tool_calls)
         completion = Completion(
