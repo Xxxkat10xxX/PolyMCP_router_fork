@@ -11,3 +11,7 @@ bench/results/run-*.json
 workspace/*
 !workspace/README.md
 *.egg-info/
+
+# данные открытых бенчмарков (скачиваются при запуске)
+bench/open/.cache/
+bench/results/swebench-*.jsonl

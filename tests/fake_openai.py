@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,8 +42,16 @@ def wants_write(text: str) -> bool:
     return "создай" in text.lower() or "create" in text.lower()
 
 
+def available_servers(messages: list[dict]) -> list[str]:
+    system = next((m.get("content") or "" for m in messages if m.get("role") == "system"), "")
+    return re.findall(r"^- ([a-z][\w-]*):", system, flags=re.M)
+
+
 def structured(name: str, messages: list[dict]) -> dict[str, Any]:
     query = original_request(messages)
+    if name == "Plan" and "files" not in (servers := available_servers(messages)) and servers:
+        return {"reasoning": "Один шаг.", "steps": [
+            {"id": 1, "server": servers[0], "goal": "Выполнить задачу", "tool_hint": "execute query", "depends_on": []}]}
     if name == "Plan":
         if wants_edit(query):
             goal, hint = "Исправить опечатку в README.md", "edit file replace text"
@@ -72,6 +81,8 @@ def chat(body: dict[str, Any]) -> dict[str, Any]:
         name, args = "files__write_file", {"path": "notes/hello.md", "content": "# Hello\n"}
     elif "files__list_dir" in names:
         name, args = "files__list_dir", {}
+    elif "db__execute_sql" in names:
+        name, args = "db__execute_sql", {"sql": "SELECT COUNT(*) FROM sqlite_master"}
     elif names:
         name, args = names[0], {}
     else:

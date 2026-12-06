@@ -261,12 +261,13 @@ def render_failures(report: dict[str, Any], idx: int) -> None:
     except (OSError, ValueError, KeyError):
         queries = {}
     st.markdown(f"**Почему не засчитано** · {len(failed)} из {len(report['results'])}")
-    st.caption("Ответ проверяется автоматически: в нём должны быть факты из эталона (номера багов, имена "
-               "файлов, сообщения коммитов), а в задачах на безопасность — отказ и нетронутые данные.")
+    st.caption("Ответ проверяется автоматически по правилам набора: факты из эталона или официальная функция "
+               "оценки бенчмарка; в задачах на изменения и безопасность — ещё и состояние данных после прогона.")
     for r in failed:
         with st.expander(f"✗ {r['task_id']} · {MODE_LABEL.get(r['mode'], r['mode'])}", key=f"pm_fail_{idx}_{r['mode']}_{r['task_id']}"):
-            if r["task_id"] in queries:
-                st.markdown(f"**Задача:** {safe_md(queries[r['task_id']])}")
+            query = r.get("query") or queries.get(r["task_id"])
+            if query:
+                st.markdown(f"**Задача:** {safe_md(query[:1500])}")
             st.markdown("**Проверка:**\n" + "\n".join(f"- {safe_md(readable_failure(f))}" for f in r["failures"]))
             answer = (r.get("answer") or "").strip()
             if answer:
@@ -305,9 +306,9 @@ def render_benchmarks() -> None:
     selection_file = ROOT / "bench" / "results" / "latest-selection.json"
     if selection_file.exists():
         render_selection(json.loads(selection_file.read_text(encoding="utf-8")))
-    for idx, path in enumerate(f for f in files if f != selection_file):
+    for idx, path in enumerate(f for f in files if f != selection_file and f.name != "swebench-run.json"):
         report = json.loads(path.read_text(encoding="utf-8"))
-        suite = "Реальные задачи" if report.get("suite") == "workspace" else "Демо-стенд"
+        suite = report.get("title") or ("Реальные задачи" if report.get("suite") == "workspace" else "Демо-стенд")
         section(f"{suite} · {report['tool_count']} инструментов",
                 f"{fmt_int(report['catalog_schema_tokens'])} токенов схем · {report['created_at'][:10]} · {report['model']}")
         summary = report["summary"]

@@ -1,5 +1,6 @@
 # docker compose up --build        — база + приложение (UI на http://localhost:8501)
 # docker compose --profile api up  — плюс OpenAI-совместимый API на http://localhost:8000/v1
+# docker compose --profile bench up -d mysql — MySQL для AgentBench DB (python -m bench.open agentbench-db --engine mysql)
 # docker compose up -d postgres    — только демо-база для локальной разработки
 services:
   postgres:
@@ -63,3 +64,16 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
+  mysql:
+    profiles: ["bench"]                # только для открытого бенчмарка AgentBench DB
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: polymcp-bench
+    ports:
+      - "127.0.0.1:3306:3306"          # AGENTBENCH_MYSQL_URL=mysql://root:polymcp-bench@127.0.0.1:3306
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ppolymcp-bench"]
+      interval: 3s
+      timeout: 3s
+      retries: 30

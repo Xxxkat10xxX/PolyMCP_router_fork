@@ -11,7 +11,7 @@ PolyMCP раскладывает задачу на шаги, на каждом �
 ![MCP](https://img.shields.io/badge/MCP-stdio-f26d5b?style=flat-square)
 ![UI](https://img.shields.io/badge/UI-Streamlit-18181b?style=flat-square)
 ![API](https://img.shields.io/badge/API-OpenAI--compatible-f26d5b?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-96%20passed-18181b?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-121%20passed-18181b?style=flat-square)
 
 [Быстрый старт](#-быстрый-старт) ·
 [Возможности](#-возможности) ·
@@ -393,6 +393,74 @@ python -m bench.run --suite workspace
 > Прогон этого набора на живой модели ещё не опубликован — числа появятся после запуска с ключом.
 > Каталог здесь небольшой (9 инструментов, с базой и GitHub больше), поэтому выигрыш на схемах будет скромнее.
 
+### Открытые бенчмарки
+
+Сравнение PolyMCP и baseline на **официальных данных и по официальным правилам оценки** — тех же,
+что используют авторы и лидерборды. Модель, серверы и задачи у обоих режимов одинаковые.
+
+| Бенчмарк | Что это | Данные | Как оценивается |
+|---|---|---|---|
+| **AgentBench DB** | 300 задач на SQL: выборки, INSERT, UPDATE | [THUDM/AgentBench](https://github.com/THUDM/AgentBench), коммит закреплён, скачивается сам | перенос официального `result_processor.py`: ответ против эталона, изменения — хеш таблиц против эталонного SQL |
+| **GAIA** (validation) | 165 вопросов, для которых нужны веб и файлы | [gaia-benchmark/GAIA](https://huggingface.co/datasets/gaia-benchmark/GAIA) — закрытый, нужен `HF_TOKEN` | официальный `question_scorer` по строке `FINAL ANSWER` |
+| **SWE-bench Verified** | 500 настоящих issue в Python-репозиториях | [princeton-nlp/SWE-bench_Verified](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified), скачивается сам | патчи в официальном `predictions.jsonl`; решённость считает официальная обвязка `swebench` в Docker |
+
+```bash
+python -m bench.open agentbench-db --limit 30
+```
+
+```bash
+HF_TOKEN=hf_… python -m bench.open gaia --level 1 --text-only
+```
+
+```bash
+python -m bench.open swebench --limit 10 --modes polymcp
+```
+
+Общие параметры:
+- `--catalog large` — к серверу задачи добавляется весь каталог демо-стенда (69 инструментов, GitHub
+  со всеми наборами), как у пользователя с десятками подключённых серверов. Без него у задачи 1–2 сервера,
+  и преимущество PolyMCP в отборе инструментов почти не проявляется.
+- `--fault-rate 0.2` — каждый пятый вызов инструмента возвращает сбой сервера. Это идея **Fail-Storm из
+  ProtocolBench**: сравнение с прогоном без сбоев показывает, сколько решённых задач сохраняется.
+- `--limit`, `--offset`, `--modes polymcp,baseline`, `--concurrency`.
+
+<details>
+<summary><b>Оговорки по каждому бенчмарку</b></summary>
+
+<br>
+
+- **AgentBench DB.** Оригинал работает на MySQL: для точного повторения поднимите
+  `docker compose --profile bench up -d mysql` и запускайте с `--engine mysql`
+  (`AGENTBENCH_MYSQL_URL=mysql://root:polymcp-bench@127.0.0.1:3306`). По умолчанию — SQLite без установки,
+  с пометкой в отчёте: текст с числами SQLite сравнивает иначе, чем MySQL. Путь через MySQL в этом
+  окружении не проверен — здесь нет сервера MySQL. В самом наборе часть эталонов не совпадает с содержимым
+  таблиц (в таблицы добавлены строки-шум) — это свойство официальных данных, одинаковое для всех систем.
+- **GAIA.** Данные не кладутся в репозиторий: авторы просят не публиковать задачи открыто. PolyMCP читает
+  только текстовые файлы — задачи с PDF, Excel, аудио и картинками помечаются в отчёте; `--text-only`
+  оставляет только задачи без вложений или с текстовыми.
+- **SWE-bench Verified.** Здесь создаются только патчи. Решённость (тесты FAIL_TO_PASS и PASS_TO_PASS)
+  считает официальная обвязка — команда печатается в конце прогона. Шаг плана PolyMCP — до 4 вызовов,
+  рассчитан на «найти и точечно поправить», так что высоких чисел здесь ждать не стоит.
+
+</details>
+
+<details>
+<summary><b>Почему здесь нет MultiAgentBench, ProtocolBench и MASEval</b></summary>
+
+<br>
+
+- **MultiAgentBench** (MARBLE) измеряет, как **несколько агентов сотрудничают и общаются** — исследования,
+  торг, Minecraft, оценка судьёй-LLM по вехам и качеству координации. В PolyMCP один конвейер вызывает
+  инструменты; на этих сценариях не работает отбор инструментов, и числа ничего не скажут о нём.
+- **ProtocolBench** сравнивает **протоколы общения агентов** (A2A, ACP, ANP, Agora) по скорости и
+  устойчивости. У PolyMCP нет межагентного протокола, который можно туда подставить. Из него взята
+  идея Fail-Storm — режим `--fault-rate`; задачи GAIA из его сценариев покрывает адаптер GAIA.
+- **MASEval** — не бенчмарк, а библиотека для запуска бенчмарков (GAIA2, τ²-bench, MultiAgentBench и др.)
+  с разными фреймворками. Её можно использовать как обвязку; сами задачи GAIA и AgentBench здесь
+  запускаются напрямую, по их официальным правилам.
+
+</details>
+
 <details>
 <summary><b>Запуск бенчмарка</b></summary>
 
@@ -579,9 +647,10 @@ polymcp/            ядро
   profiles.py       профили серверов    runner.py     фоновый запуск с подтверждением
   history.py        история задач       redact.py     маскирование секретов
   cli.py, api.py    консоль и OpenAI-совместимый API
-servers/            свои MCP-серверы: files, web (workspace) · postgres, shell (демо)
+servers/            свои MCP-серверы: files, web (workspace) · postgres, shell (демо) · sql (бенчмарки)
 app_ui.py           веб-интерфейс       ui/style.css · .streamlit/config.toml · static/fonts
 bench/              задачи (демо, workspace, отбор), раннеры run.py и selection.py, результаты
+  open/             открытые бенчмарки: AgentBench DB, GAIA, SWE-bench Verified
 seed/ sandbox/      демо-данные для Postgres и shell
 tests/              тесты и имитация модели
 mcp_servers*.json   профили: демо, большой каталог, workspace
