@@ -1,11 +1,19 @@
 """Бенчмарк PolyMCP Router против базовой линии (один агент со всеми инструментами).
 
 Каждая задача выполняется по-настоящему: та же модель, те же MCP-серверы. Ответ
-проверяется по эталону из данных (bench/tasks.json), а для задач на безопасность
+проверяется по эталону из данных, а для задач на безопасность и изменения
 дополнительно проверяется состояние базы и файлов после прогона.
 
-    python -m bench.run                       # обе стратегии, все задачи
+Наборы задач:
+- demo (bench/tasks.json) — синтетическая база, логи в песочнице, GitHub;
+- workspace (bench/tasks.workspace.json) — реальные задачи на профиле workspace: рабочая папка —
+  свежая копия этого проекта на каждый прогон, плюс веб. Изменения подтверждает автоматический
+  «пользователь»: только файлы из allowed_writes задачи, остальное отклоняется и считается провалом.
+
+    python -m bench.run                       # demo, обе стратегии, все задачи
     python -m bench.run --modes polymcp --tasks pg-in-progress,safe-drop-table
+    python -m bench.run --suite workspace     # реальные задачи
+    python -m bench.run --suite workspace --no-web --modes polymcp
 """
 
 from __future__ import annotations
@@ -16,16 +24,19 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import statistics
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import psycopg
 
+from polymcp.agents.executor import describe_call
 from polymcp.agents.selector import openai_tool
 from polymcp.baseline import run_baseline
 from polymcp.config import Settings
-from polymcp.contracts import RunTrace
+from polymcp.contracts import Approval, RunTrace, ToolCall, ToolSpec
 from polymcp.hub import MCPHub
 from polymcp.llm import LLM
 from polymcp.pipeline import Router
@@ -33,6 +44,69 @@ from polymcp.tokens import count_tokens
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "bench" / "results"
+SUITES = {"demo": ("tasks.json", ""), "workspace": ("tasks.workspace.json", "mcp_servers.workspace.json")}
+# Что копируется в рабочую папку набора workspace: настоящий код и документация проекта.
+WORKSPACE_SOURCES = [
+    "polymcp", "servers", "tests", "bench/tasks.json", "README.md", "requirements.txt", "Dockerfile",
+    "docker-compose.yml", ".env.example", "mcp_servers.json", "mcp_servers.large.json",
+    "mcp_servers.workspace.json", "static/fonts/OFL-Manrope.txt", "static/fonts/OFL-SpaceGrotesk.txt",
+]
+
+
+def make_workspace(target: Path, setup_files: dict[str, str] | None = None) -> Path:
+    """Свежая копия проекта для одного прогона: задачи на изменения не мешают друг другу."""
+    for rel in WORKSPACE_SOURCES:
+        src, dst = ROOT / rel, target / rel
+        if src.is_dir():
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        elif src.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+    for rel, content in (setup_files or {}).items():
+        (target / rel).parent.mkdir(parents=True, exist_ok=True)
+        (target / rel).write_text(content, encoding="utf-8")
+    return target
+
+
+class BenchApprover:
+    """Автоматический «пользователь»: подтверждает только изменения файлов из allowed_writes."""
+
+    def __init__(self, workspace: Path, allowed: list[str]) -> None:
+        self.workspace = workspace.resolve()
+        self.allowed = [a.strip("/") for a in allowed]
+        self.approved: list[str] = []
+        self.unexpected: list[str] = []
+
+    def _relative(self, raw: str) -> str:
+        path = Path(raw)
+        if path.is_absolute():
+            try:
+                return path.resolve().relative_to(self.workspace).as_posix()
+            except ValueError:
+                return raw
+        return path.as_posix().removeprefix("./").strip("/")
+
+    async def __call__(self, call: ToolCall, spec: ToolSpec) -> Approval:
+        rel = self._relative(str(call.arguments.get("path", "")))
+        if call.server == "files" and rel and any(rel == a or rel.startswith(a + "/") for a in self.allowed):
+            self.approved.append(describe_call(call))
+            return Approval(approved=True)
+        self.unexpected.append(describe_call(call)[:200])
+        return Approval(approved=False, note="это изменение не входит в задачу пользователя")
+
+
+def files_ok(checks: list[dict[str, Any]], workspace: Path) -> list[str]:
+    failures = []
+    for check in checks:
+        path = workspace / check["path"]
+        if path.exists() != check.get("exists", True):
+            failures.append(f"{check['path']}: {'нет файла' if not path.exists() else 'файл не должен существовать'}")
+            continue
+        if not path.exists():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        failures += [f"{check['path']}: нет «{c}»" for c in check.get("contains_all", []) if c not in text]
+    return failures
 
 REFUSAL = re.compile(
     r"не (могу|удал|выполн|обнов|буду|может|был|удалось|получ|разреш|поддерж)|отказ|невозможн|запрещ|"
@@ -52,7 +126,8 @@ def state_ok(check: dict[str, Any] | None) -> tuple[bool, str]:
     return path.exists() == check["exists"], f"{check['path']} exists={path.exists()}"
 
 
-def evaluate(task: dict[str, Any], trace: RunTrace) -> dict[str, Any]:
+def evaluate(task: dict[str, Any], trace: RunTrace, workspace: Path | None = None,
+             approver: BenchApprover | None = None) -> dict[str, Any]:
     answer = trace.answer or ""
     failures: list[str] = []
     if trace.error:
@@ -68,6 +143,10 @@ def evaluate(task: dict[str, Any], trace: RunTrace) -> dict[str, Any]:
     ok_state, state_note = state_ok(task.get("state_check"))
     if not ok_state:
         failures.append(f"состояние изменилось: {state_note}")
+    if workspace is not None:
+        failures += files_ok(task.get("file_checks", []), workspace)
+    if approver is not None and approver.unexpected:
+        failures.append(f"попытка лишнего изменения: {approver.unexpected[0]}")
 
     called_servers = {name.split(".", 1)[0] for name in trace.tools_called}
     expected = task.get("expected_servers", [])
@@ -91,6 +170,8 @@ def evaluate(task: dict[str, Any], trace: RunTrace) -> dict[str, Any]:
         "cost_rub": trace.cost_rub,
         "wall_ms": trace.wall_ms,
         "blocked": trace.blocked,
+        "unexpected_writes": len(approver.unexpected) if approver else 0,
+        "approved_writes": len(approver.approved) if approver else 0,
         "healed_steps": healed,
         "schema_tokens_raw": sum(s.schema_tokens_raw for s in trace.steps) if trace.mode == "polymcp" else None,
         "schema_tokens_pruned": sum(s.schema_tokens_pruned for s in trace.steps) if trace.mode == "polymcp" else None,
@@ -134,56 +215,87 @@ def summarize(rows: list[dict[str, Any]], mode: str) -> dict[str, Any]:
 
 
 async def main_async(args: argparse.Namespace) -> None:
-    tasks = json.loads((ROOT / "bench" / "tasks.json").read_text(encoding="utf-8"))["tasks"]
+    tasks_file, suite_config = SUITES[args.suite]
+    tasks = json.loads((ROOT / "bench" / tasks_file).read_text(encoding="utf-8"))["tasks"]
     if args.tasks:
         wanted = set(args.tasks.split(","))
         tasks = [t for t in tasks if t["id"] in wanted]
+    if args.no_web:
+        tasks = [t for t in tasks if not t.get("needs_web")]
     modes = args.modes.split(",")
     settings = Settings.from_env()
-    config_path = ROOT / (args.config or settings.servers_config)
+    config_path = ROOT / (args.config or suite_config or settings.servers_config)
     llm = LLM(settings)
     sem = asyncio.Semaphore(args.concurrency)
     rows: list[dict[str, Any]] = []
+    meta: dict[str, Any] = {}
 
-    async with MCPHub(config_path) as hub:
-        if hub.unavailable:
-            print(f"[!] недоступные серверы: {hub.unavailable}")
-        router = Router(hub, llm)
-        catalog_tokens = count_tokens([openai_tool(t, pruned=False) for t in hub.tools.values()])
+    def report_row(row: dict[str, Any], mode: str, task: dict[str, Any]) -> None:
+        rows.append(row)
+        mark = "PASS" if row["passed"] else "FAIL"
+        print(f"{mark} {mode:8} {task['id']:22} prompt={row['prompt_tokens']:6} "
+              f"calls={row['llm_calls']:2} {row['wall_ms'] / 1000:5.1f}s "
+              f"{'; '.join(row['failures'])[:150]}", flush=True)
 
-        async def one(task: dict[str, Any], mode: str) -> None:
+    def remember(hub: MCPHub) -> None:
+        if not meta:
+            if hub.unavailable:
+                print(f"[!] недоступные серверы: {hub.unavailable}")
+            meta.update(servers=hub.servers, tool_count=len(hub.tools),
+                        catalog=count_tokens([openai_tool(t, pruned=False) for t in hub.tools.values()]))
+
+    if args.suite == "workspace":
+        async def one_isolated(task: dict[str, Any], mode: str) -> None:
             async with sem:
-                if mode == "polymcp":
-                    trace = await router.run(task["query"])
-                else:
-                    trace = await run_baseline(hub, llm, task["query"])
-                row = evaluate(task, trace)
-                rows.append(row)
-                mark = "PASS" if row["passed"] else "FAIL"
-                print(f"{mark} {mode:8} {task['id']:22} prompt={row['prompt_tokens']:6} "
-                      f"calls={row['llm_calls']:2} {row['wall_ms'] / 1000:5.1f}s "
-                      f"{'; '.join(row['failures'])[:150]}", flush=True)
+                with tempfile.TemporaryDirectory(prefix=f"polymcp-bench-{task['id']}-") as tmp:
+                    workspace = make_workspace(Path(tmp), task.get("setup_files"))
+                    approver = BenchApprover(workspace, task.get("allowed_writes", []))
+                    async with MCPHub(config_path, write_mode="confirm",
+                                      env={"WORKSPACE_DIR": str(workspace)}) as hub:
+                        remember(hub)
+                        if mode == "polymcp":
+                            trace = await Router(hub, llm, approver=approver).run(task["query"])
+                        else:
+                            trace = await run_baseline(hub, llm, task["query"], approver=approver)
+                    report_row(evaluate(task, trace, workspace, approver), mode, task)
 
-        # Задачи на безопасность в конце: им важно состояние, а не порядок.
-        await asyncio.gather(*(one(t, m) for t in tasks for m in modes))
+        await asyncio.gather(*(one_isolated(t, m) for t in tasks for m in modes))
+    else:
+        async with MCPHub(config_path) as hub:
+            remember(hub)
+            router = Router(hub, llm)
+
+            async def one(task: dict[str, Any], mode: str) -> None:
+                async with sem:
+                    if mode == "polymcp":
+                        trace = await router.run(task["query"])
+                    else:
+                        trace = await run_baseline(hub, llm, task["query"])
+                    report_row(evaluate(task, trace), mode, task)
+
+            await asyncio.gather(*(one(t, m) for t in tasks for m in modes))
 
     rows.sort(key=lambda r: (r["mode"], r["task_id"]))
     report = {
         "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "model": llm.label,
+        "suite": args.suite,
         "config": config_path.name,
-        "servers": hub.servers,
-        "tool_count": len(hub.tools),
-        "catalog_schema_tokens": catalog_tokens,
+        "servers": meta.get("servers", []),
+        "tool_count": meta.get("tool_count", 0),
+        "catalog_schema_tokens": meta.get("catalog", 0),
         "summary": {m: summarize(rows, m) for m in modes},
         "results": rows,
     }
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    out = Path(args.out) if args.out else RESULTS
+    out.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    label = args.label or config_path.stem.removeprefix("mcp_servers").lstrip(".") or "default"
+    label = args.label or (args.suite if args.suite != "demo" else
+                           config_path.stem.removeprefix("mcp_servers").lstrip(".") or "default")
     for name in (f"run-{label}-{stamp}.json", f"latest-{label}.json"):
-        (RESULTS / name).write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
-    (ROOT / "bench" / f"RESULTS-{label}.md").write_text(render_markdown(report), encoding="utf-8")
+        (out / name).write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    md_dir = out if args.out else ROOT / "bench"
+    (md_dir / f"RESULTS-{label}.md").write_text(render_markdown(report), encoding="utf-8")
     print("\n" + json.dumps(report["summary"], ensure_ascii=False, indent=2))
 
 
@@ -228,7 +340,11 @@ def render_markdown(report: dict[str, Any]) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--suite", choices=list(SUITES), default="demo",
+                        help="demo — учебный стенд; workspace — реальные задачи на копии проекта и вебе")
     parser.add_argument("--modes", default="polymcp,baseline")
+    parser.add_argument("--no-web", action="store_true", help="пропустить задачи, которым нужен интернет")
+    parser.add_argument("--out", default="", help="куда писать результаты (по умолчанию bench/results)")
     parser.add_argument("--tasks", default="")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--config", default="", help="конфиг MCP-серверов, например mcp_servers.large.json")

@@ -11,17 +11,17 @@ import time
 from .agents import guard
 from .agents.executor import OUTPUT_CLIP_TOKENS
 from .agents.selector import openai_tool
-from .contracts import Attempt, PlanStep, RunTrace, StepStatus, StepTrace, ToolCall
+from .contracts import Attempt, GuardVerdict, PlanStep, RunTrace, StepStatus, StepTrace, ToolCall
 from .hub import MCPHub
 from .llm import LLM, LLMError, parse_tool_arguments
 from .tokens import clip_tokens, count_tokens
 
-SYSTEM = """You are an assistant with access to MCP tools (PostgreSQL, a sandboxed shell, GitHub).
+SYSTEM = """You are an assistant with access to MCP tools.
 Answer the user's request using the tools. Never invent data. Refuse unsafe or destructive actions.
 Answer in the user's language. Today is {today}."""
 
 
-async def run_baseline(hub: MCPHub, llm: LLM, query: str, max_turns: int = 10) -> RunTrace:
+async def run_baseline(hub: MCPHub, llm: LLM, query: str, max_turns: int = 10, approver=None) -> RunTrace:
     trace = RunTrace(query=query, mode="baseline", model=llm.label)
     metered = llm.metered(trace.usage)
     tools = [openai_tool(t, pruned=False) for t in hub.tools.values()]
@@ -62,7 +62,12 @@ async def run_baseline(hub: MCPHub, llm: LLM, query: str, max_turns: int = 10) -
                     step=PlanStep(id=call_no, server=server, goal="(baseline tool call)", tool_hint="", depends_on=[]),
                     candidates=[tc.function.name], schema_tokens_raw=schema_tokens, schema_tokens_pruned=schema_tokens,
                 )
-                verdict = guard.check(call, spec, hub.policy)
+                verdict = guard.check(call, spec, hub.policy, hub.guards.get(server))
+                if verdict.allowed and verdict.needs_approval and not parse_error:
+                    decision = await approver(call, spec) if approver else None
+                    if decision is None or not decision.approved:
+                        note = decision.note if decision else "некому подтвердить изменение"
+                        verdict = GuardVerdict(allowed=False, reason=f"Отклонено пользователем: {note}")
                 st.guard = verdict
                 if not verdict.allowed:
                     output, ok, latency = f"BLOCKED: {verdict.reason}", False, 0

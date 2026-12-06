@@ -1,4 +1,5 @@
 # docker compose up --build        — база + приложение (UI на http://localhost:8501)
+# docker compose --profile api up  — плюс OpenAI-совместимый API на http://localhost:8000/v1
 # docker compose up -d postgres    — только демо-база для локальной разработки
 services:
   postgres:
@@ -26,10 +27,38 @@ services:
       DATABASE_URL: postgresql://polymcp:polymcp@postgres:5432/polymcp
       GITHUB_MCP_BIN: /usr/local/bin/github-mcp-server
       SHELL_SANDBOX_ROOT: /app/sandbox
+      WORKSPACE_DIR: /workspace         # профиль workspace работает с этой папкой
     ports:
       - "8501:8501"
     volumes:
       - ./.polymcp:/app/.polymcp   # ключи, сохранённые через интерфейс, переживают перезапуск
+      # ваша рабочая папка: WORKSPACE_DIR=/путь/к/проекту docker compose up
+      - ${WORKSPACE_DIR:-./workspace}:/workspace
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # своя база на хосте: postgresql://...@host.docker.internal/...
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    profiles: ["api"]                  # запускается только с --profile api
+    build: .
+    command: ["python", "-m", "polymcp.api", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://polymcp:polymcp@postgres:5432/polymcp
+      GITHUB_MCP_BIN: /usr/local/bin/github-mcp-server
+      SHELL_SANDBOX_ROOT: /app/sandbox
+      WORKSPACE_DIR: /workspace
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./.polymcp:/app/.polymcp
+      - ${WORKSPACE_DIR:-./workspace}:/workspace
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy

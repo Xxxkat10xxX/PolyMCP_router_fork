@@ -15,7 +15,7 @@ import time
 from typing import Any, Callable
 
 from .agents.condenser import Condenser, Critic
-from .agents.executor import INCOMPLETE, Executor
+from .agents.executor import INCOMPLETE, Approver, Executor
 from .agents.planner import Planner
 from .agents.selector import Selector
 from .contracts import PlanStep, RunTrace, StepStatus, StepTrace
@@ -26,9 +26,11 @@ EventHandler = Callable[[str, Any], None]
 
 
 class Router:
-    def __init__(self, hub: MCPHub, llm: LLM, top_k: int = 5, max_replans: int = 1, max_attempts: int = 3) -> None:
+    def __init__(self, hub: MCPHub, llm: LLM, top_k: int = 5, max_replans: int = 1, max_attempts: int = 3,
+                 approver: Approver | None = None) -> None:
         self.hub = hub
         self.llm = llm
+        self.approver = approver
         self.selector = Selector(list(hub.tools.values()), top_k=top_k)
         self.max_replans = max_replans
         self.max_attempts = max_attempts
@@ -37,7 +39,8 @@ class Router:
         emit = on_event or (lambda kind, payload: None)
         trace = RunTrace(query=query, mode="polymcp", model=self.llm.label)
         llm = self.llm.metered(trace.usage)
-        planner, executor = Planner(llm, self.hub), Executor(llm, self.hub, self.max_attempts)
+        planner, executor = Planner(llm, self.hub), Executor(llm, self.hub, self.max_attempts,
+                                                                  approver=self.approver)
         condenser, critic = Condenser(llm), Critic(llm)
         started = time.perf_counter()
         try:

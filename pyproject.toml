@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "polymcp-router"
+version = "0.2.0"
+description = "PolyMCP Router: задача → решение через MCP-серверы с минимумом токенов"
+requires-python = ">=3.12"
+dynamic = ["dependencies"]
+
+[project.scripts]
+polymcp = "polymcp.cli:main"
+polymcp-api = "polymcp.api:main"
+
+[tool.setuptools]
+packages = ["polymcp", "polymcp.agents"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }

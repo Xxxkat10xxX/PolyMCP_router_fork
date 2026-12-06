@@ -1,0 +1,108 @@
+"""Имитация OpenAI-совместимого API со сценарием — для сквозных тестов без настоящей модели.
+
+Сценарий по тексту исходного запроса:
+- «создай» → один шаг на сервере files: write_file notes/hello.md;
+- иначе → один шаг files: list_dir.
+Structured output (Plan, Verdict, _Facts) отдаётся по имени схемы из response_format.
+
+    python tests/fake_openai.py 8765      # отдельным процессом
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+_ids = itertools.count(1)
+USAGE = {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
+
+
+def original_request(messages: list[dict]) -> str:
+    for message in messages:
+        content = message.get("content") or ""
+        if isinstance(content, str) and "Original request:" in content:
+            return content.split("Original request:", 1)[1].split("\n", 1)[0].strip()
+        if isinstance(content, str) and content.startswith("User request:"):
+            return content.removeprefix("User request:").strip()
+    users = [m.get("content") or "" for m in messages if m.get("role") == "user"]
+    return users[0] if users else ""
+
+
+def wants_write(text: str) -> bool:
+    return "создай" in text.lower() or "create" in text.lower()
+
+
+def structured(name: str, messages: list[dict]) -> dict[str, Any]:
+    query = original_request(messages)
+    if name == "Plan":
+        goal, hint = ("Создать файл notes/hello.md", "write create file") if wants_write(query) \
+            else ("Показать содержимое рабочей папки", "list dir folder")
+        return {"reasoning": "Один шаг.", "steps": [
+            {"id": 1, "server": "files", "goal": goal, "tool_hint": hint, "depends_on": []}]}
+    if name == "Verdict":
+        return {"complete": True, "answer": "Готово (имитация модели).", "missing": ""}
+    return {"facts": "Факты (имитация модели)."}
+
+
+def chat(body: dict[str, Any]) -> dict[str, Any]:
+    messages = body["messages"]
+    names = [t["function"]["name"] for t in body.get("tools", [])]
+    if messages[-1].get("role") == "tool":
+        result = str(messages[-1].get("content", ""))
+        return {"role": "assistant", "content": "Готово: " + result.split("\n\n")[0][:200]}
+    query = original_request(messages)
+    if wants_write(query) and "files__write_file" in names:
+        name, args = "files__write_file", {"path": "notes/hello.md", "content": "# Hello\n"}
+    elif "files__list_dir" in names:
+        name, args = "files__list_dir", {}
+    elif names:
+        name, args = names[0], {}
+    else:
+        return {"role": "assistant", "content": "Ответ без инструментов (имитация модели)."}
+    return {"role": "assistant", "content": None, "tool_calls": [
+        {"id": f"call_{next(_ids)}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
+
+
+def complete(body: dict[str, Any]) -> dict[str, Any]:
+    response_format = body.get("response_format") or {}
+    if response_format.get("type") == "json_schema":
+        name = response_format["json_schema"]["name"]
+        message = {"role": "assistant", "content": json.dumps(structured(name, body["messages"]), ensure_ascii=False)}
+    else:
+        message = chat(body)
+    return {
+        "id": f"chatcmpl-{next(_ids)}", "object": "chat.completion", "created": 0, "model": body.get("model", "fake"),
+        "choices": [{"index": 0, "message": message,
+                     "finish_reason": "tool_calls" if message.get("tool_calls") else "stop"}],
+        "usage": USAGE,
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))))
+        payload = json.dumps(complete(body)).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args):  # тихо
+        pass
+
+
+def serve(port: int = 0) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+if __name__ == "__main__":
+    srv = serve(int(sys.argv[1]) if len(sys.argv) > 1 else 8765)
+    print(f"fake OpenAI on http://127.0.0.1:{srv.server_address[1]}/v1/", flush=True)
+    threading.Event().wait()
