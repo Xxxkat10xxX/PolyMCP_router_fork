@@ -131,7 +131,7 @@ async def run(args: argparse.Namespace) -> Path:
               f"--predictions_path {out / f'swebench-{m}.jsonl'} --run_id polymcp-{m} --max_workers 4" for m in modes]
     lines.append("```")
     md = "\n".join(lines) + "\n"
-    (common.ROOT / "bench" / "RESULTS-swebench.md").write_text(md, encoding="utf-8")
+    (out if args.out else common.ROOT / "bench").joinpath("RESULTS-swebench.md").write_text(md, encoding="utf-8")
     print(md)
     return out / "swebench-run.json"
 
