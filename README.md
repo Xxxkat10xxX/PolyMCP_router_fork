@@ -10,7 +10,7 @@ PolyMCP раскладывает запрос на шаги, для каждог
 ![Python](https://img.shields.io/badge/python-3.12%2B-18181b?style=flat-square)
 ![MCP](https://img.shields.io/badge/MCP-stdio-f26d5b?style=flat-square)
 ![Streamlit](https://img.shields.io/badge/UI-Streamlit-18181b?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-58%20passed-f26d5b?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-65%20passed-f26d5b?style=flat-square)
 
 <img src="docs/img/hero.jpg" alt="Главный экран PolyMCP Router" width="900">
 
@@ -45,6 +45,7 @@ PolyMCP показывает модели только 5 нужных инстр
 - **Два провайдера модели.** aitunnel (`gpt-6-luna` и любой OpenAI-совместимый API) или GigaChat от Сбера
   с бесплатной квотой для физлиц. Модель можно задать отдельно для каждого агента.
 - **Ключи через интерфейс.** Ключ проверяется реальным запросом и хранится только у вас.
+- **Консоль, веб-интерфейс и OpenAI-совместимый API** — одна и та же задача из любого клиента.
 - **Ваши данные, а не только демо.** Профиль `workspace`: ваша папка с кодом и документами, ваша база,
   GitHub и веб-поиск. Изменения (правка файлов, issues) — только после вашего подтверждения.
 
@@ -143,6 +144,44 @@ WORKSPACE_DIR=/путь/к/проекту docker compose up --build
   добавление своих MCP-серверов из шаблонов (Git, SQLite, время, память) или любой stdio-команды —
   без правки JSON. Всё хранится в `.polymcp/servers.json` (права 600, не в git), этот профиль наследует
   `mcp_servers.workspace.json` через `"extends"`.
+
+### OpenAI-совместимый API
+
+PolyMCP можно подключить как «модель» к любому чат-клиенту, IDE-плагину или скрипту, который умеет
+работать с OpenAI API: клиент шлёт обычный `/v1/chat/completions`, а внутри работает весь конвейер.
+
+```bash
+polymcp-api --port 8000
+```
+
+```bash
+curl http://localhost:8000/v1/chat/completions -H "Content-Type: application/json" -d '{"model": "polymcp", "messages": [{"role": "user", "content": "Найди в проекте все TODO"}]}'
+```
+
+Из Python — официальным SDK, меняется только адрес:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="ваш POLYMCP_API_KEY или любой")
+answer = client.chat.completions.create(model="polymcp", messages=[{"role": "user", "content": "Что в рабочей папке?"}])
+print(answer.choices[0].message.content)
+```
+
+- Модели: `polymcp` (конвейер) и `polymcp-baseline` (все инструменты сразу — для сравнения).
+- `usage` — токены, потраченные моделью на всю задачу; поле `polymcp` — шаги, вызванные инструменты,
+  число вызовов модели, стоимость, отказы.
+- `stream: true` поддерживается: ответ приходит целиком в конце, а пока идёт работа, сервер шлёт
+  keep-alive, чтобы клиент не оборвал соединение.
+- Предыдущие реплики диалога передаются коротким контекстом (последние 6, по 600 символов).
+- Профиль — «Мой профиль» (`POLYMCP_API_CONFIG` или `--config`, чтобы выбрать другой). Задачи попадают
+  в историю интерфейса с пометкой «API».
+- **Изменения по умолчанию запрещены**: подтвердить их в HTTP-запросе некому. `--write-mode allow` или
+  `POLYMCP_API_WRITE_MODE=allow` разрешает их без вопросов — включайте только для доверенных клиентов.
+- `POLYMCP_API_KEY` включает проверку `Authorization: Bearer …`. Без ключа API слушает только localhost;
+  открывая его в сеть (`--host 0.0.0.0`), задайте ключ.
+
+В Docker: `docker compose --profile api up --build` — API на http://localhost:8000/v1.
 
 ## ● Как это работает
 
@@ -362,7 +401,8 @@ python -m bench.run --config mcp_servers.large.json
 
 ```
 polymcp/            ядро: агенты, хаб MCP, клиент LLM (aitunnel, GigaChat), конвейер, baseline, CLI,
-                    профили (profiles), фоновый запуск с подтверждением (runner), история (history)
+                    профили (profiles), фоновый запуск с подтверждением (runner), история (history),
+                    OpenAI-совместимый API (api)
   agents/           planner · selector · executor (+ synthesizer) · guard · condenser (+ critic)
 servers/            свои MCP-серверы: postgres, shell (демо), files, web (workspace)
 app_ui.py           интерфейс (Streamlit)    ui/style.css · .streamlit/config.toml · static/fonts

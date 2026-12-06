@@ -11,6 +11,7 @@ dynamic = ["dependencies"]
 
 [project.scripts]
 polymcp = "polymcp.cli:main"
+polymcp-api = "polymcp.api:main"
 
 [tool.setuptools]
 packages = ["polymcp", "polymcp.agents"]
