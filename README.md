@@ -10,7 +10,7 @@ PolyMCP раскладывает запрос на шаги, для каждог
 ![Python](https://img.shields.io/badge/python-3.12%2B-18181b?style=flat-square)
 ![MCP](https://img.shields.io/badge/MCP-stdio-f26d5b?style=flat-square)
 ![Streamlit](https://img.shields.io/badge/UI-Streamlit-18181b?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-40%20passed-f26d5b?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-48%20passed-f26d5b?style=flat-square)
 
 <img src="docs/img/hero.jpg" alt="Главный экран PolyMCP Router" width="900">
 
@@ -45,6 +45,8 @@ PolyMCP показывает модели только 5 нужных инстр
 - **Два провайдера модели.** aitunnel (`gpt-6-luna` и любой OpenAI-совместимый API) или GigaChat от Сбера
   с бесплатной квотой для физлиц. Модель можно задать отдельно для каждого агента.
 - **Ключи через интерфейс.** Ключ проверяется реальным запросом и хранится только у вас.
+- **Ваши данные, а не только демо.** Профиль `workspace`: ваша папка с кодом и документами, ваша база,
+  GitHub и веб-поиск. Изменения (правка файлов, issues) — только после вашего подтверждения.
 
 ## ● Быстрый старт
 
@@ -80,6 +82,55 @@ docker compose up --build
 
 > Предпочитаете файл? Скопируйте `.env.example` в `.env` и впишите ключи туда. Если ключ задан и
 > там, и в интерфейсе, работает тот, что из интерфейса.
+
+## ● Работа со своими данными
+
+Демо-профиль (`mcp_servers.json`) отвечает по синтетической базе. Для настоящих задач есть профиль
+**workspace** (`mcp_servers.workspace.json`):
+
+| Сервер | Что умеет | Что нужно |
+|---|---|---|
+| `files` | дерево папок, поиск файлов и текста, чтение по строкам; создание файлов и точечная правка | папка в `WORKSPACE_DIR` (по умолчанию `./workspace`) |
+| `database` | ваш PostgreSQL, только чтение: таблицы, схемы, SELECT, планы запросов | `WORKSPACE_DATABASE_URL` |
+| `github` | репозитории, коммиты, issues, PR, Actions; создание issues, комментариев, PR | `GITHUB_PERSONAL_ACCESS_TOKEN` (для записи — с правами на запись) |
+| `web` | поиск DuckDuckGo без ключа и чтение страниц очищенным текстом, кусками | ничего |
+
+Сервер без настройки просто отключается, остальные работают. Удаления файлов нет намеренно.
+
+**Подтверждение изменений.** В профиле workspace `policy.write_mode = "confirm"`: всё, что может что-то
+изменить, показывается перед выполнением, и вы отвечаете `y`, `n` или пишете причину отказа — модель
+её увидит и поправит вызов. Другие режимы: `deny` (только чтение, как в демо) и `allow` (без вопросов).
+Переопределить: `--write-mode` в консоли или `POLYMCP_WRITE_MODE`.
+
+**Консоль** — установите один раз, и команда доступна из любой папки:
+
+```bash
+pip install -e .
+```
+
+```bash
+polymcp -w "Найди в проекте, где считается скидка, и объясни формулу"
+```
+
+```bash
+polymcp -w
+```
+
+Без задачи открывается интерактивный режим: задача за задачей, серверы остаются запущенными.
+Задачу можно передать файлом (`-f task.md`) или через stdin (`-f -`); `-q` — только ответ и расход,
+`--json` — полная трасса, `-y` — подтверждать изменения автоматически.
+
+**Docker:** укажите папку, и она появится в контейнере как `/workspace`:
+
+```bash
+WORKSPACE_DIR=/путь/к/проекту docker compose up --build
+```
+
+База на вашем компьютере доступна из контейнера как `host.docker.internal`, например
+`WORKSPACE_DATABASE_URL=postgresql://user:pass@host.docker.internal:5432/mydb`.
+
+> В веб-интерфейсе профиль `mcp_servers.workspace.json` выбирается в боковой панели; изменения из
+> интерфейса пока не подтверждаются и поэтому блокируются — для них используйте консоль.
 
 ## ● Как это работает
 
@@ -269,12 +320,13 @@ python -m bench.run --config mcp_servers.large.json
 ```
 polymcp/            ядро: агенты, хаб MCP, клиент LLM (aitunnel, GigaChat), конвейер, baseline, CLI
   agents/           planner · selector · executor (+ synthesizer) · guard · condenser (+ critic)
-servers/            свои MCP-серверы: postgres, shell
+servers/            свои MCP-серверы: postgres, shell (демо), files, web (workspace)
 app_ui.py           интерфейс (Streamlit)    ui/style.css · .streamlit/config.toml · static/fonts
 bench/              задачи, раннер, результаты
 seed/ sandbox/      демо-данные для Postgres и shell
 tests/              unit- и интеграционные тесты
-mcp_servers*.json   какие MCP-серверы подключать
+mcp_servers*.json   какие MCP-серверы подключать (демо, large, workspace)
+workspace/          рабочая папка профиля workspace по умолчанию
 ```
 
 ## ● Ограничения
@@ -282,8 +334,10 @@ mcp_servers*.json   какие MCP-серверы подключать
 - Демо-данные небольшие и синтетические: задачи проверяют маршрутизацию, вызовы и безопасность,
   а не аналитику на больших объёмах.
 - 17 задач — smoke-бенчмарк, а не статистически значимая оценка.
-- SQL- и shell-правила Policy Guard привязаны к серверам `postgres` и `shell`; для остальных работают
-  `readOnlyHint` и deny-list.
+- SQL- и shell-правила Policy Guard включаются полем `"guard": "sql"` / `"shell"` у сервера (у `postgres`
+  и `shell` — по умолчанию); для остальных работают `readOnlyHint`, режим записи и deny-list.
+- Один шаг плана — один сервер и до 4 вызовов. Для больших правок кода (десятки файлов) специализированный
+  агент для программирования справится лучше; PolyMCP силён там, где нужно найти, связать и точечно поменять.
 - Отбор инструментов лексический (BM25). Для каталогов из сотен инструментов стоит добавить эмбеддинги.
 
 <sub>Шрифты Space Grotesk и Manrope распространяются по лицензии SIL Open Font License (`static/fonts`).</sub>

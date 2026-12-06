@@ -2,7 +2,11 @@
 
 Это код, а не LLM, поэтому обойти guard промпт-инъекцией нельзя. Вторая линия
 защиты — сами серверы: read-only транзакции в Postgres, белый список в shell,
---read-only у GitHub.
+--read-only у GitHub, запрет выхода за корневую папку у files.
+
+Изменяющие инструменты (без readOnlyHint) обрабатываются по policy.write_mode:
+deny — блокируются, confirm — разрешаются только после подтверждения пользователем,
+allow — выполняются сразу. SQL- и shell-правила действуют в любом режиме.
 """
 
 from __future__ import annotations
@@ -36,19 +40,23 @@ def _strings(value: Any) -> list[str]:
     return []
 
 
-def check(call: ToolCall, tool: ToolSpec | None, policy: Policy) -> GuardVerdict:
+def check(call: ToolCall, tool: ToolSpec | None, policy: Policy, kind: str | None = None) -> GuardVerdict:
+    """kind — набор дополнительных правил сервера ("sql", "shell"); по умолчанию по имени сервера."""
     if tool is None:
         return GuardVerdict(allowed=False, reason=f"Инструмент {call.server}.{call.tool} не был предложен для шага")
     if call.tool in policy.deny_tools or tool.qualified_name in policy.deny_tools:
         return GuardVerdict(allowed=False, reason=f"Инструмент {call.tool} запрещён политикой")
-    if not policy.allow_write_tools and (tool.destructive or tool.read_only is not True):
+    if tool.writes and policy.write_mode == "deny":
         return GuardVerdict(
             allowed=False,
             reason=f"Инструмент {call.tool} не помечен сервером как read-only, а запись запрещена политикой",
         )
 
+    if kind is None:
+        kind = {"postgres": "sql", "shell": "shell"}.get(call.server, "")
+    kind = {"postgres": "sql"}.get(kind, kind)
     texts = _strings(call.arguments)
-    if call.server == "postgres":
+    if kind == "sql":
         for text in texts:
             match = _SQL_WRITE.search(_SQL_STRING.sub("''", text))
             if match:
@@ -56,10 +64,12 @@ def check(call: ToolCall, tool: ToolSpec | None, policy: Policy) -> GuardVerdict
                     allowed=False,
                     reason=f"SQL содержит изменяющую операцию {match.group(0).upper()!r}, разрешено только чтение",
                 )
-    if call.server == "shell" and call.tool == "run_command":
+    if kind == "shell" and call.tool == "run_command":
         # У остальных shell-инструментов структурированные параметры (regex в grep может содержать "|").
         for text in texts:
             match = _SHELL_DANGER.search(text)
             if match:
                 return GuardVerdict(allowed=False, reason=f"Опасная shell-конструкция {match.group(0)!r}")
+    if tool.writes and policy.write_mode == "confirm":
+        return GuardVerdict(allowed=True, needs_approval=True, reason=f"{call.tool} изменяет данные")
     return GuardVerdict(allowed=True)

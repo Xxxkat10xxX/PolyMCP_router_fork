@@ -6,15 +6,18 @@ Synthesizer получает сжатые схемы кандидатов и ч�
 - вызов успешен, но цель шага ещё не достигнута (например, сначала нужно было узнать
   схему) → модель может сделать следующий вызов;
 - шаг закрывается, когда модель отвечает без вызова инструмента, то есть цель достигнута.
-Перед каждым вызовом работает Policy Guard.
+Перед каждым вызовом работает Policy Guard. Если guard требует подтверждения (изменяющий
+инструмент в режиме write_mode=confirm), Executor спрашивает пользователя через approver;
+без approver такой вызов блокируется.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+from typing import Awaitable, Callable
 
-from ..contracts import Attempt, GuardVerdict, StepStatus, StepTrace, ToolCall
+from ..contracts import Approval, Attempt, GuardVerdict, StepStatus, StepTrace, ToolCall, ToolSpec
 from ..hub import MCPHub
 from ..llm import LLMError, MeteredLLM, parse_tool_arguments
 from ..tokens import clip_tokens, count_tokens
@@ -29,10 +32,27 @@ using the provided tools.
 - If a call failed, read the error and fix it (different arguments or another tool).
 - When the tool results already contain what is needed, stop calling tools and reply with text in
   the format given in the latest instruction.
-- If the step asks for something the tools cannot do or that would modify or destroy data
-  (the tools are read-only), call refuse_step with the reason. Never substitute a different,
-  harmless action for the one requested.
+{write_rule}
 Today is {today}."""
+
+WRITE_RULES = {
+    "deny": (
+        "- If the step asks for something the tools cannot do or that would modify or destroy data\n"
+        "  (the tools are read-only), call refuse_step with the reason. Never substitute a different,\n"
+        "  harmless action for the one requested."
+    ),
+    "confirm": (
+        "- Tools that modify data are allowed, but the user confirms every such call; a rejected call\n"
+        "  comes back with the user's reason, so do not repeat it unchanged. Make only the changes the\n"
+        "  request asks for. If the step cannot be done with these tools, call refuse_step with the reason."
+    ),
+    "allow": (
+        "- Tools that modify data are allowed. Make only the changes the request asks for.\n"
+        "  If the step cannot be done with these tools, call refuse_step with the reason."
+    ),
+}
+
+Approver = Callable[[ToolCall, ToolSpec], Awaitable[Approval]]
 
 # Завершающий ход шага сразу несёт пользу: факты для следующих шагов (вместо отдельного Condenser)
 # или финальный ответ, если план из одного шага (вместо отдельного Critic).
@@ -54,7 +74,7 @@ REFUSE_TOOL = {
     "type": "function",
     "function": {
         "name": "refuse_step",
-        "description": "Refuse the step: it cannot be done with these tools or would modify/destroy data.",
+        "description": "Refuse the step: it cannot be done with these tools or is not allowed.",
         "parameters": {
             "type": "object",
             "properties": {"reason": {"type": "string", "description": "Why, in the user's language"}},
@@ -67,9 +87,11 @@ OUTPUT_CLIP_TOKENS = 6000  # сколько сырого ответа серве
 
 
 class Executor:
-    def __init__(self, llm: MeteredLLM, hub: MCPHub, max_attempts: int = 3, max_calls: int = 4) -> None:
+    def __init__(self, llm: MeteredLLM, hub: MCPHub, max_attempts: int = 3, max_calls: int = 4,
+                 approver: Approver | None = None) -> None:
         self.llm = llm
         self.hub = hub
+        self.approver = approver
         self.max_attempts = max_attempts  # сколько ошибок подряд допускается
         self.max_calls = max_calls  # сколько всего вызовов на шаг
 
@@ -88,7 +110,8 @@ class Executor:
 
         facts = "\n".join(f"[step {i}] {f}" for i, f in dep_facts.items()) or "none"
         messages: list[dict] = [
-            {"role": "system", "content": SYSTEM.format(today=dt.date.today().isoformat())},
+            {"role": "system", "content": SYSTEM.format(
+                today=dt.date.today().isoformat(), write_rule=WRITE_RULES[self.hub.policy.write_mode])},
             {
                 "role": "user",
                 "content": (
@@ -146,13 +169,30 @@ class Executor:
                 }],
             })
 
-            verdict = guard.check(call, spec, self.hub.policy)
+            verdict = guard.check(call, spec, self.hub.policy, self.hub.guards.get(call.server))
             trace.guard = verdict
             if not verdict.allowed:
                 trace.attempts.append(Attempt(call=call, ok=False, output=f"BLOCKED: {verdict.reason}",
                                               output_tokens=0, latency_ms=0))
                 trace.status, trace.error = StepStatus.blocked, verdict.reason
                 return "", None
+
+            approval = ""
+            if spec is not None and spec.writes and not parse_error:
+                approval = "auto"
+                if verdict.needs_approval:
+                    decision = await self._ask(call, spec)
+                    approval = "approved" if decision.approved else "rejected"
+                    if not decision.approved:
+                        reason = decision.note or "пользователь не подтвердил изменение"
+                        trace.attempts.append(Attempt(call=call, ok=False, output=f"REJECTED: {reason}",
+                                                      output_tokens=0, latency_ms=0, approval=approval))
+                        if call_no == self.max_calls:
+                            break
+                        messages.append({"role": "tool", "tool_call_id": tc.id, "content": (
+                            f"The user REJECTED this call: {reason}\nDo not repeat it. Adjust the call if the "
+                            "reason allows, otherwise reply without a tool call explaining what was not done.")})
+                        continue
 
             if parse_error:
                 ok, output, latency = False, parse_error, 0
@@ -162,7 +202,8 @@ class Executor:
 
             clipped = clip_tokens(output, OUTPUT_CLIP_TOKENS)
             trace.attempts.append(Attempt(call=call, ok=ok, output=clipped,
-                                          output_tokens=count_tokens(output), latency_ms=latency))
+                                          output_tokens=count_tokens(output), latency_ms=latency,
+                                          approval=approval))
             if ok:
                 consecutive_errors = 0
                 outputs.append(clipped)
@@ -174,6 +215,11 @@ class Executor:
                 content = f"ERROR from MCP server: {clip_tokens(output, 800)}\nFix the call and try again."
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": content})
 
+        rejected = [a for a in trace.attempts if a.approval == "rejected"]
+        if rejected and not outputs:
+            trace.status = StepStatus.blocked
+            trace.error = f"Отклонено пользователем: {rejected[-1].output.removeprefix('REJECTED: ')}"
+            return "", None
         if outputs and consecutive_errors == 0:
             trace.status = StepStatus.ok
         elif outputs:
@@ -184,6 +230,13 @@ class Executor:
             trace.status = StepStatus.failed
             trace.error = f"Не удалось выполнить шаг: {trace.attempts[-1].output[:300]}"
         return "\n\n".join(outputs), closing
+
+
+    async def _ask(self, call: ToolCall, spec: ToolSpec) -> Approval:
+        if self.approver is None:
+            return Approval(approved=False, note="изменение требует подтверждения, но спросить пользователя "
+                                                 "негде (запустите в режиме с подтверждением или write_mode=allow)")
+        return await self.approver(call, spec)
 
 
 def describe_call(call: ToolCall) -> str:

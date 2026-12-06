@@ -19,6 +19,11 @@ class ToolSpec(BaseModel):
     destructive: bool | None = None  # annotations.destructiveHint
 
     @property
+    def writes(self) -> bool:
+        """Может ли инструмент что-то изменить (нет явной пометки read-only)."""
+        return bool(self.destructive) or self.read_only is not True
+
+    @property
     def qualified_name(self) -> str:
         return f"{self.server}__{self.name}"
 
@@ -58,11 +63,20 @@ class Attempt(BaseModel):
     output: str  # сырой ответ сервера или текст ошибки (обрезан для трассы)
     output_tokens: int
     latency_ms: int
+    approval: str = ""  # для изменяющих вызовов: approved | rejected | auto
+
+
+class Approval(BaseModel):
+    """Решение пользователя по изменяющему вызову."""
+
+    approved: bool
+    note: str = ""  # комментарий: при отказе уходит модели как причина
 
 
 class GuardVerdict(BaseModel):
     allowed: bool
     reason: str = ""
+    needs_approval: bool = False  # вызов разрешён только после подтверждения пользователем
 
 
 class StepTrace(BaseModel):

@@ -6,3 +6,8 @@ venv/
 .pytest_cache/
 bench/results/run-*.json
 .polymcp/
+
+# рабочая папка профиля workspace
+workspace/*
+!workspace/README.md
+*.egg-info/

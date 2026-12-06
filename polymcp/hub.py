@@ -54,12 +54,32 @@ class ServerConfig:
     env: dict[str, str]
     description: str = ""
     optional: bool = False
+    # Инструменты без аннотации readOnlyHint считать read-only (для сторонних серверов, которые
+    # не размечают инструменты, но заведомо ничего не меняют). destructiveHint=true это не отменяет.
+    assume_read_only: bool = False
+    guard: str = ""  # дополнительные правила Policy Guard: "sql", "shell" или пусто
+
+
+WRITE_MODES = ("deny", "confirm", "allow")
 
 
 @dataclass
 class Policy:
+    """Что делать с инструментами, которые могут что-то изменить.
+
+    write_mode: deny — запрещены; confirm — каждый вызов подтверждает пользователь; allow — без вопросов.
+    allow_write_tools — прежний флаг: true означает allow, если write_mode не задан.
+    """
+
     allow_write_tools: bool = False
     deny_tools: list[str] = field(default_factory=list)
+    write_mode: str = ""
+
+    def __post_init__(self) -> None:
+        mode = (self.write_mode or ("allow" if self.allow_write_tools else "deny")).strip().lower()
+        if mode not in WRITE_MODES:
+            raise ValueError(f"policy.write_mode: {mode!r}, допустимо: {', '.join(WRITE_MODES)}")
+        self.write_mode = mode
 
 
 @dataclass
@@ -69,8 +89,14 @@ class ToolResult:
     latency_ms: int
 
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
 def load_config(path: str | Path) -> tuple[list[ServerConfig], Policy, Path]:
-    path = Path(path).resolve()
+    path = Path(path)
+    if not path.is_absolute() and not path.exists() and (PROJECT_ROOT / path).exists():
+        path = PROJECT_ROOT / path  # имя профиля работает из любой папки
+    path = path.resolve()
     data = json.loads(path.read_text(encoding="utf-8"))
     servers = [
         ServerConfig(
@@ -80,22 +106,32 @@ def load_config(path: str | Path) -> tuple[list[ServerConfig], Policy, Path]:
             env=dict(spec.get("env", {})),
             description=spec.get("description", ""),
             optional=bool(spec.get("optional", False)),
+            assume_read_only=bool(spec.get("assume_read_only", False)),
+            guard=spec.get("guard", name if name in ("postgres", "shell") else ""),
         )
         for name, spec in data["servers"].items()
+        if not spec.get("disabled", False)
     ]
     policy = Policy(**data.get("policy", {}))
+    override = os.environ.get("POLYMCP_WRITE_MODE", "").strip()
+    if override:
+        policy = Policy(deny_tools=policy.deny_tools, write_mode=override)
     return servers, policy, path.parent
 
 
 class MCPHub:
     """Держит открытые сессии ко всем серверам. Использовать как async context manager."""
 
-    def __init__(self, config_path: str | Path = "mcp_servers.json", call_timeout: float = 30.0) -> None:
+    def __init__(self, config_path: str | Path = "mcp_servers.json", call_timeout: float = 30.0,
+                 write_mode: str | None = None) -> None:
         self.server_configs, self.policy, self.base_dir = load_config(config_path)
+        if write_mode:
+            self.policy = Policy(deny_tools=self.policy.deny_tools, write_mode=write_mode)
         self.call_timeout = call_timeout
         self.sessions: dict[str, ClientSession] = {}
         self.tools: dict[str, ToolSpec] = {}  # qualified_name -> spec
         self.descriptions: dict[str, str] = {}
+        self.guards: dict[str, str] = {}  # сервер -> набор правил Policy Guard
         self.unavailable: dict[str, str] = {}  # сервер -> причина
         self._stack = AsyncExitStack()
 
@@ -146,15 +182,20 @@ class MCPHub:
         self._stack.push_async_callback(server_stack.aclose)
         self.sessions[cfg.name] = session
         self.descriptions[cfg.name] = cfg.description
+        self.guards[cfg.name] = cfg.guard
         for tool in tools:
             ann = tool.annotations
+            read_only = getattr(ann, "readOnlyHint", None) if ann else None
+            destructive = getattr(ann, "destructiveHint", None) if ann else None
+            if read_only is None and cfg.assume_read_only and not destructive:
+                read_only = True
             spec = ToolSpec(
                 server=cfg.name,
                 name=tool.name,
                 description=tool.description or "",
                 input_schema=tool.inputSchema or {"type": "object", "properties": {}},
-                read_only=getattr(ann, "readOnlyHint", None) if ann else None,
-                destructive=getattr(ann, "destructiveHint", None) if ann else None,
+                read_only=read_only,
+                destructive=destructive,
             )
             self.tools[spec.qualified_name] = spec
 

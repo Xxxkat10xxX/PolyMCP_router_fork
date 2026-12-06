@@ -26,10 +26,15 @@ services:
       DATABASE_URL: postgresql://polymcp:polymcp@postgres:5432/polymcp
       GITHUB_MCP_BIN: /usr/local/bin/github-mcp-server
       SHELL_SANDBOX_ROOT: /app/sandbox
+      WORKSPACE_DIR: /workspace         # профиль workspace работает с этой папкой
     ports:
       - "8501:8501"
     volumes:
       - ./.polymcp:/app/.polymcp   # ключи, сохранённые через интерфейс, переживают перезапуск
+      # ваша рабочая папка: WORKSPACE_DIR=/путь/к/проекту docker compose up
+      - ${WORKSPACE_DIR:-./workspace}:/workspace
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # своя база на хосте: postgresql://...@host.docker.internal/...
     depends_on:
       postgres:
         condition: service_healthy
