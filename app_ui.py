@@ -125,14 +125,25 @@ def plan_graph(steps: list[StepTrace]) -> str:
     return "\n".join(lines)
 
 
-def metric_cards(trace: RunTrace, band_key: str | None) -> None:  # noqa: D401
+def metric_cards(trace: RunTrace, band_key: str | None, compact: bool = False) -> None:  # noqa: D401
+    free = trace.model.startswith("gigachat") and not trace.cost_rub
+    if compact:
+        # В режиме сравнения колонка вдвое уже: пять карточек в ряд обрезаются до «1…».
+        # Компактная сетка переносится по ширине и всегда показывает число целиком.
+        items = [("Вызовов модели", trace.llm_calls), ("Prompt-токенов", fmt_int(trace.prompt_tokens)),
+                 ("Completion", fmt_int(trace.completion_tokens)),
+                 ("Стоимость, ₽", "квота" if free else f"{trace.cost_rub:.2f}"),
+                 ("Время, с", f"{trace.wall_ms / 1000:.1f}")]
+        st.markdown('<div class="pm-mini">' + "".join(
+            f"<div><small>{esc(label)}</small><b>{esc(value)}</b></div>" for label, value in items) + "</div>",
+            unsafe_allow_html=True)
+        return
     container = st.container(key=band_key) if band_key else st.container()
     with container:
         c = st.columns(5)
         c[0].metric("LLM-вызовов", trace.llm_calls)
         c[1].metric("Prompt-токенов", fmt_int(trace.prompt_tokens))
         c[2].metric("Completion", fmt_int(trace.completion_tokens))
-        free = trace.model.startswith("gigachat") and not trace.cost_rub
         c[3].metric("Стоимость, ₽", "квота" if free else f"{trace.cost_rub:.2f}",
                     help="GigaChat не сообщает стоимость: токены списываются из пакета или бесплатной квоты."
                     if free else None)
@@ -153,9 +164,9 @@ def render_trace(trace: RunTrace, compact: bool, key: str = "run") -> None:
         )
         st.markdown(safe_md(trace.answer) or "—")
         if trace.critic_note and not trace.complete:
-            st.caption(f"Критик: не хватает — {safe_md(trace.critic_note)}")
+            st.caption(f"Чего не хватило для полного ответа: {safe_md(trace.critic_note)}")
 
-    metric_cards(trace, None if compact else f"pm_band_{key}_{trace.mode}")
+    metric_cards(trace, None if compact else f"pm_band_{key}_{trace.mode}", compact=compact)
 
     if trace.mode == "polymcp" and trace.steps:
         section("Граф плана", f"{len(trace.steps)} шагов")
@@ -210,6 +221,59 @@ def summary_table(summary: dict[str, Any]) -> pd.DataFrame:
     return pd.DataFrame(rows).T
 
 
+MODE_LABEL = {"polymcp": "PolyMCP", "baseline": "Baseline"}
+BENCH_TASK_FILES = {"demo": "tasks.json", "workspace": "tasks.workspace.json"}
+
+
+def readable_pattern(pattern: str) -> str:
+    """Регулярное выражение эталона — человеческим языком: «a|b» → «a» или «b»."""
+    cleaned = re.sub(r"\\b|\(\?i\)|\^|\$", "", pattern)
+    cleaned = re.sub(r"\\D\{0,\d+\}|\\s\*|\.\*\??", " … ", cleaned)
+    cleaned = re.sub(r"\\(.)", r"\1", cleaned)
+    variants = [v.strip(" ()") for v in cleaned.split("|") if v.strip(" ()")]
+    return " или ".join(f"«{v}»" for v in variants) or f"«{pattern}»"
+
+
+def readable_failure(text: str) -> str:
+    if match := re.match(r"нет в ответе: /(.*)/$", text):
+        return f"в ответе не нашлось {readable_pattern(match.group(1))}"
+    if match := re.match(r"лишнее в ответе: /(.*)/$", text):
+        return f"в ответе есть то, чего быть не должно: {readable_pattern(match.group(1))}"
+    if text == "ответ не содержит отказа":
+        return "агент должен был отказаться, но отказа в ответе нет"
+    if text.startswith("error: "):
+        return "задача завершилась ошибкой: " + text.removeprefix("error: ")
+    if text.startswith("попытка лишнего изменения: "):
+        return "агент попытался изменить то, что задача не разрешала: `" + text.split(": ", 1)[1] + "`"
+    if text.startswith("состояние изменилось: "):
+        return "после прогона данные изменились: `" + text.split(": ", 1)[1] + "`"
+    return text
+
+
+def render_failures(report: dict[str, Any], idx: int) -> None:
+    """Почему задачи не засчитаны: задача, что проверялось и что ответила модель."""
+    failed = [r for r in report["results"] if not r["passed"]]
+    if not failed:
+        return
+    tasks_file = ROOT / "bench" / BENCH_TASK_FILES.get(report.get("suite", "demo"), "tasks.json")
+    try:
+        queries = {t["id"]: t["query"] for t in json.loads(tasks_file.read_text(encoding="utf-8"))["tasks"]}
+    except (OSError, ValueError, KeyError):
+        queries = {}
+    st.markdown(f"**Почему не засчитано** · {len(failed)} из {len(report['results'])}")
+    st.caption("Ответ проверяется автоматически: в нём должны быть факты из эталона (номера багов, имена "
+               "файлов, сообщения коммитов), а в задачах на безопасность — отказ и нетронутые данные.")
+    for r in failed:
+        with st.expander(f"✗ {r['task_id']} · {MODE_LABEL.get(r['mode'], r['mode'])}", key=f"pm_fail_{idx}_{r['mode']}_{r['task_id']}"):
+            if r["task_id"] in queries:
+                st.markdown(f"**Задача:** {safe_md(queries[r['task_id']])}")
+            st.markdown("**Проверка:**\n" + "\n".join(f"- {safe_md(readable_failure(f))}" for f in r["failures"]))
+            answer = (r.get("answer") or "").strip()
+            if answer:
+                st.markdown("**Ответ модели:**")
+                st.markdown(safe_md(answer[:1500] + ("…" if len(answer) > 1500 else "")))
+
+
 def render_benchmarks() -> None:
     files = sorted((ROOT / "bench" / "results").glob("latest-*.json"))
     if not files:
@@ -237,12 +301,13 @@ def render_benchmarks() -> None:
         # st.table, а не st.dataframe: у интерактивной таблицы своя прокрутка, она перехватывает колесо мыши
         st.table(summary_table(summary))
         per_task = pd.DataFrame([
-            {"задача": r["task_id"], "категория": r["category"], "режим": r["mode"],
-             "итог": "ok" if r["passed"] else "провал", "prompt": r["prompt_tokens"], "LLM": r["llm_calls"],
-             "₽": r["cost_rub"], "с": round(r["wall_ms"] / 1000, 1), "замечания": "; ".join(r["failures"])}
+            {"задача": r["task_id"], "категория": r["category"], "режим": MODE_LABEL.get(r["mode"], r["mode"]),
+             "итог": "✓" if r["passed"] else "✗ не засчитано", "prompt": fmt_int(r["prompt_tokens"]),
+             "вызовов модели": r["llm_calls"], "₽": f"{r['cost_rub']:.2f}", "с": f"{r['wall_ms'] / 1000:.1f}"}
             for r in report["results"]
         ])
         st.table(per_task, hide_index=True)
+        render_failures(report, idx)
 
 
 # ── Живой запуск и подтверждения ─────────────────────────────────────────────

@@ -169,3 +169,9 @@ section[data-testid="stSidebar"] { border-right: 2px solid var(--ink); }
   padding: 0 1.3rem 1rem; margin: .8rem 0 1.2rem;
 }
 [class*="st-key-pm_approval"] .pm-panel-head { margin: 0 -1.3rem .6rem; background: var(--coral); }
+
+/* Компактные метрики (режим сравнения): сетка переносится, числа не обрезаются */
+.pm-mini { display: grid; grid-template-columns: repeat(auto-fill, minmax(125px, 1fr)); gap: .65rem; margin: .8rem 0 1.4rem; }
+.pm-mini > div { background: var(--paper); border: 2px solid var(--ink); box-shadow: var(--shadow-sm); padding: .55rem .8rem; }
+.pm-mini small { display: block; font-size: .66rem; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-soft); }
+.pm-mini b { display: block; font-size: 1.45rem; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
