@@ -2,6 +2,7 @@
 
 Сценарий по тексту исходного запроса:
 - «создай» → один шаг на сервере files: write_file notes/hello.md;
+- «исправь» → один шаг files: edit_file README.md (опечатка «Ипорт» → «Импорт»);
 - иначе → один шаг files: list_dir.
 Structured output (Plan, Verdict, _Facts) отдаётся по имени схемы из response_format.
 
@@ -32,6 +33,10 @@ def original_request(messages: list[dict]) -> str:
     return users[0] if users else ""
 
 
+def wants_edit(text: str) -> bool:
+    return "исправь" in text.lower()
+
+
 def wants_write(text: str) -> bool:
     return "создай" in text.lower() or "create" in text.lower()
 
@@ -39,8 +44,12 @@ def wants_write(text: str) -> bool:
 def structured(name: str, messages: list[dict]) -> dict[str, Any]:
     query = original_request(messages)
     if name == "Plan":
-        goal, hint = ("Создать файл notes/hello.md", "write create file") if wants_write(query) \
-            else ("Показать содержимое рабочей папки", "list dir folder")
+        if wants_edit(query):
+            goal, hint = "Исправить опечатку в README.md", "edit file replace text"
+        elif wants_write(query):
+            goal, hint = "Создать файл notes/hello.md", "write create file"
+        else:
+            goal, hint = "Показать содержимое рабочей папки", "list dir folder"
         return {"reasoning": "Один шаг.", "steps": [
             {"id": 1, "server": "files", "goal": goal, "tool_hint": hint, "depends_on": []}]}
     if name == "Verdict":
@@ -55,7 +64,11 @@ def chat(body: dict[str, Any]) -> dict[str, Any]:
         result = str(messages[-1].get("content", ""))
         return {"role": "assistant", "content": "Готово: " + result.split("\n\n")[0][:200]}
     query = original_request(messages)
-    if wants_write(query) and "files__write_file" in names:
+    if wants_edit(query) and "files__edit_file" in names:
+        name, args = "files__edit_file", {"path": "README.md",
+                                          "old_text": "## Ипорт данных\nЗагрузите CSV через форму.",
+                                          "new_text": "## Импорт данных\nЗагрузите CSV или XLSX через форму."}
+    elif wants_write(query) and "files__write_file" in names:
         name, args = "files__write_file", {"path": "notes/hello.md", "content": "# Hello\n"}
     elif "files__list_dir" in names:
         name, args = "files__list_dir", {}
