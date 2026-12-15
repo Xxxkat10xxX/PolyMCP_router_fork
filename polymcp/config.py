@@ -61,7 +61,7 @@ class Settings:
     reasoning: dict[str, str]  # агент -> reasoning_effort; "*" — для остальных; пусто — не отправлять
     models: dict[str, str] = field(default_factory=dict)  # агент -> модель; "*" — для остальных
     max_concurrency: int = 0  # 0 — без ограничения
-    # Отбор инструментов: bm25 — алгоритм (основная версия, 4 агента), llm — отдельный агент-модель (5 агентов)
+    # Отбор и сжатие схем: bm25 — алгоритм (основная версия, 4 агента), llm — агент 2 как на КП2 (5 агентов)
     selector: str = "bm25"
     gigachat_scope: str = "GIGACHAT_API_PERS"
     gigachat_auth_url: str = GIGACHAT_AUTH_URL

@@ -142,30 +142,62 @@ class Selector:
         return Selection([tools[i] for _, i in ranked], [round(s, 3) for s, _ in ranked])
 
 
-# --- 5-й агент: отбор моделью ----------------------------------------------------------
+# --- 5-й агент: отбор и сжатие схем моделью (как SchemaPrunerAgent на КП2) ------------------
 
-LLM_SELECT_SYSTEM = """You are the tool-selection agent of PolyMCP Router. For ONE step of a plan, choose the
-tools of the given MCP server that are most likely needed to do the step.
-Return up to {k} tool names, best first, copied exactly from the list. Use only names from the list."""
+LLM_SELECT_SYSTEM = """You are the schema agent of PolyMCP Router. For ONE step of a plan:
+1. Choose up to {k} tools of the given MCP server that are most likely needed to do the step, best first.
+2. For each chosen tool, list in keep_properties only the parameters needed to call it for this step.
+   Required parameters are kept anyway; drop technical and optional parameters the step does not need.
+Copy tool and parameter names exactly from the list. Use only names from the list."""
+
+
+class ToolPick(BaseModel):
+    name: str = Field(description="Tool name from the list")
+    keep_properties: list[str] = Field(default_factory=list,
+                                       description="Parameters of this tool needed for the step")
 
 
 class ToolChoice(BaseModel):
-    tools: list[str] = Field(description="Up to 5 tool names from the list, best first")
+    tools: list[ToolPick] = Field(description="Up to 5 tools from the list, best first")
 
 
 def catalog_listing(tools: list[ToolSpec]) -> str:
-    """Что видит агент-селектор: имя и первая фраза описания каждого инструмента сервера."""
-    return "\n".join(f"- {t.name}: {_first_sentence(t.description, 120)}" for t in tools)
+    """Что видит агент: имя, первая фраза описания и параметры каждого инструмента сервера
+    (обязательные помечены *)."""
+    lines = []
+    for t in tools:
+        props = t.input_schema.get("properties", {}) or {}
+        required = set(t.input_schema.get("required", []) or [])
+        params = ", ".join(f"{name}{'*' if name in required else ''}" for name in props)
+        lines.append(f"- {t.name}: {_first_sentence(t.description, 120)}" + (f"\n  params: {params}" if params else ""))
+    return "\n".join(lines)
 
 
 def selector_prompt(step: PlanStep, tools: list[ToolSpec]) -> str:
     return (f"Step ({step.server}): {step.goal}\nKeywords: {step.tool_hint}\n\n"
-            f"Tools of server {step.server}:\n{catalog_listing(tools)}")
+            f"Tools of server {step.server} (* = required parameter):\n{catalog_listing(tools)}")
+
+
+def keep_only(tool: ToolSpec, keep: list[str]) -> ToolSpec:
+    """Схема инструмента только с выбранными агентом и обязательными параметрами.
+    Если агент не назвал ни одного существующего параметра, схема остаётся целой."""
+    schema = tool.input_schema or {}
+    props = schema.get("properties", {}) or {}
+    required = [r for r in schema.get("required", []) or [] if r in props]
+    wanted = {k for k in keep if k in props}
+    if not wanted:
+        return tool
+    kept = {name: value for name, value in props.items() if name in wanted or name in required}
+    return tool.model_copy(update={"input_schema": {**schema, "properties": kept, "required": required}})
 
 
 class LLMSelector:
-    """5-й агент: отбор инструментов моделью. Если инструментов не больше top_k, выбирать нечего —
-    модель не вызывается. Если ответ модели непригоден, срабатывает BM25 (это видно в трассе)."""
+    """5-й агент: отбор инструментов и сжатие их схем моделью — одним вызовом на шаг.
+
+    Модель выбирает до top_k инструментов сервера и для каждого — нужные параметры (keep_properties),
+    как SchemaPrunerAgent на КП2. Обязательные параметры остаются всегда; затем схема дочищается
+    алгоритмически (prune_schema), как в версии с 4 агентами. Если ответ модели непригоден,
+    срабатывают BM25 и алгоритмическое сжатие — это видно в трассе (llm-fallback)."""
 
     def __init__(self, tools: list[ToolSpec], llm, top_k: int = 5) -> None:
         self.llm = llm
@@ -176,21 +208,26 @@ class LLMSelector:
         from ..llm import LLMError
 
         tools = self.fallback.by_server.get(step.server, [])
-        if len(tools) <= self.top_k:
-            return Selection(tools, [], method="llm-skip")
+        if not tools:
+            return Selection([], [], method="llm")
+        chosen: list[ToolSpec] = []
+        originals: list[ToolSpec] = []
         try:
             choice = await self.llm.structured(
                 "selector", LLM_SELECT_SYSTEM.format(k=self.top_k), selector_prompt(step, tools), ToolChoice)
             by_name = {t.name: t for t in tools}
-            chosen: list[ToolSpec] = []
-            for name in choice.tools:
-                tool = by_name.get(name.split("__")[-1].strip())
-                if tool is not None and tool not in chosen:
-                    chosen.append(tool)
+            for pick in choice.tools:
+                tool = by_name.get(pick.name.split("__")[-1].strip())
+                if tool is not None and tool not in originals:
+                    originals.append(tool)
+                    chosen.append(keep_only(tool, pick.keep_properties))
         except LLMError:
             chosen = []
         if not chosen:
             selection = self.fallback.select(step)
             selection.method = "llm-fallback"
             return selection
-        return Selection(chosen[: self.top_k], [], method="llm")
+        selection = Selection(chosen[: self.top_k], [], method="llm")
+        # «до сжатия» — полные схемы выбранных инструментов, а не уже урезанные агентом
+        selection.raw_tokens = count_tokens([openai_tool(t, pruned=False) for t in originals[: self.top_k]])
+        return selection

@@ -63,7 +63,7 @@ RUN_MODES = {
 }
 MODE_LABEL = {"polymcp": "PolyMCP · 4 агента", "polymcp5": "PolyMCP · 5 агентов", "baseline": "Baseline"}
 RUN_TITLE = {"polymcp": "4 агента + алгоритм", "polymcp5": "5 агентов", "baseline": "Baseline"}
-SELECTOR_LABEL = {"bm25": "алгоритм", "llm": "агент-модель", "llm-skip": "≤5 инструментов, без выбора",
+SELECTOR_LABEL = {"bm25": "алгоритм", "llm": "агент 2, модель",
                   "llm-fallback": "модель не справилась → алгоритм"}
 PAPER, INK, CORAL, MUTED = "#fdfcf0", "#18181b", "#f26d5b", "#e6e4d5"
 
@@ -742,8 +742,8 @@ with st.sidebar:
     write_mode = st.radio("Изменения", write_modes, format_func=WRITE_LABELS.get, key=f"pm_write_{profile.key}",
                           index=write_modes.index(info["write_mode"]),
                           help="Запись файлов, issues и т. п. «Спрашивать» — каждое изменение ждёт вашей кнопки.")
-    mode_label = st.radio("Режим", list(RUN_MODES), help="«5 агентов» — экспериментальная версия: инструменты "
-                          "для шага выбирает отдельный агент-модель, а не алгоритм. Оставлена для сравнения.")
+    mode_label = st.radio("Режим", list(RUN_MODES), help="«5 агентов» — с агентом 2, как на КП2: инструменты для "
+                          "шага выбирает и их схемы сжимает модель, а не алгоритм. Для сравнения с основной версией.")
     rows = [f'<div class="pm-server"><span class="pm-dot"></span><b>{esc(n)}</b><span class="n">{c} инстр.</span></div>'
             for n, c in info["servers"].items()]
     rows += [f'<div class="pm-server off" title="{esc(r)}"><span class="pm-dot off"></span><b>{esc(n)}</b>'

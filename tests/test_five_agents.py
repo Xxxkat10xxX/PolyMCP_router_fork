@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from polymcp.agents.selector import LLMSelector, ToolChoice
+from polymcp.agents.selector import LLMSelector, ToolChoice, ToolPick, keep_only
 from polymcp.config import ConfigError, Settings
 from polymcp.contracts import PlanStep, ToolSpec
 from polymcp.hub import MCPHub
@@ -16,36 +16,49 @@ from polymcp.pipeline import Router
 from fake_openai import serve
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOLS = [ToolSpec(server="gh", name=n, description=f"{n.replace('_', ' ')} in a repository")
+SCHEMA = {"type": "object", "required": ["owner", "repo"], "properties": {
+    "owner": {"type": "string"}, "repo": {"type": "string"}, "sha": {"type": "string"},
+    "page": {"type": "number"}, "perPage": {"type": "number"}, "author": {"type": "string"}}}
+TOOLS = [ToolSpec(server="gh", name=n, description=f"{n.replace('_', ' ')} in a repository", input_schema=SCHEMA)
          for n in ["list_commits", "list_issues", "get_me", "list_branches", "list_tags", "get_commit", "search_code"]]
 STEP = PlanStep(id=1, server="gh", goal="история коммитов", tool_hint="list commits branch", depends_on=[])
 
 
 class FakeLLM:
-    def __init__(self, answer=None, error=False):
-        self.answer, self.error, self.calls = answer, error, 0
+    def __init__(self, picks=None, error=False):
+        self.picks, self.error, self.calls = picks or [], error, 0
 
     async def structured(self, agent, system, user, schema):
         self.calls += 1
-        assert agent == "selector" and schema is ToolChoice and "- list_commits:" in user
+        assert agent == "selector" and schema is ToolChoice
+        assert "- list_commits:" in user and "params: owner*, repo*, sha" in user  # агент видит параметры
         if self.error:
             raise LLMError("model down")
-        return ToolChoice(tools=self.answer)
+        return ToolChoice(tools=[ToolPick(name=n, keep_properties=k) for n, k in self.picks])
 
 
-async def test_llm_selector_uses_model_choice_in_order():
-    llm = FakeLLM(["gh__get_commit", "list_commits", "nonexistent", "list_commits"])
+async def test_agent_selects_tools_and_prunes_their_schemas():
+    llm = FakeLLM([("gh__get_commit", ["sha"]), ("list_commits", ["sha", "perPage", "nope"]), ("missing", [])])
     selection = await LLMSelector(TOOLS, llm).select(STEP)
     assert [t.name for t in selection.tools] == ["get_commit", "list_commits"] and selection.method == "llm"
+    get_commit, list_commits = selection.tools
+    assert set(get_commit.input_schema["properties"]) == {"owner", "repo", "sha"}  # обязательные — всегда
+    assert set(list_commits.input_schema["properties"]) == {"owner", "repo", "sha", "perPage"}
+    assert selection.pruned_tokens < selection.raw_tokens  # «до» — полные схемы, «после» — урезанные агентом
     assert llm.calls == 1
 
 
-async def test_llm_selector_skips_small_servers_and_falls_back():
-    small = await LLMSelector(TOOLS[:4], FakeLLM(["get_me"])).select(STEP)
-    assert small.method == "llm-skip" and len(small.tools) == 4  # выбирать нечего — модель не вызывается
-    for llm in (FakeLLM([]), FakeLLM(["nope"]), FakeLLM(error=True)):
+async def test_agent_prunes_even_on_small_servers_and_falls_back():
+    small = await LLMSelector(TOOLS[:3], FakeLLM([("get_me", ["page"])])).select(STEP)
+    assert small.method == "llm" and set(small.tools[0].input_schema["properties"]) == {"owner", "repo", "page"}
+    for llm in (FakeLLM([]), FakeLLM([("nope", [])]), FakeLLM(error=True)):
         selection = await LLMSelector(TOOLS, llm).select(STEP)
         assert selection.method == "llm-fallback" and selection.tools[0].name == "list_commits"
+
+
+def test_keep_only_keeps_whole_schema_when_agent_names_nothing_real():
+    assert keep_only(TOOLS[0], ["nope"]) is TOOLS[0]
+    assert set(keep_only(TOOLS[0], []).input_schema["properties"]) == set(SCHEMA["properties"])
 
 
 def test_selector_setting(monkeypatch):
@@ -80,7 +93,9 @@ async def test_four_and_five_agent_versions_side_by_side(tmp_path, fake_llm):
         five = await Router(hub, llm, selector_mode="llm").run("Что лежит в папке?")
 
     assert four.mode == "polymcp" and five.mode == "polymcp5"
-    assert four.steps[0].selector == "bm25" and five.steps[0].selector == "llm"  # у files 7 инструментов
+    assert four.steps[0].selector == "bm25" and five.steps[0].selector == "llm"
     assert "selector" not in four.usage and five.usage["selector"].calls == 1
     assert five.llm_calls == four.llm_calls + 1  # пятый агент — лишний вызов модели на шаге
     assert "files__list_dir" in five.steps[0].candidates and four.answer == five.answer
+    # пятый агент урезал схемы до обязательных параметров — модели уходит меньше, чем после одного алгоритма
+    assert five.steps[0].schema_tokens_pruned < four.steps[0].schema_tokens_pruned
