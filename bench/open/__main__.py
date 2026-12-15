@@ -25,7 +25,8 @@ def main() -> None:
     sub = parser.add_subparsers(dest="benchmark", required=True)
     for name, module in BENCHMARKS.items():
         p = sub.add_parser(name, help=(module.__doc__ or "").strip().splitlines()[0])
-        p.add_argument("--modes", default="polymcp,baseline")
+        p.add_argument("--modes", default="polymcp,baseline",
+                       help="polymcp (4 агента + алгоритм), polymcp5 (5 агентов), baseline")
         p.add_argument("--limit", type=int, default=0, help="сколько задач (0 — все)")
         p.add_argument("--offset", type=int, default=0)
         p.add_argument("--concurrency", type=int, default=2)

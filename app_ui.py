@@ -50,8 +50,21 @@ DEMO_EXAMPLES = [
 ]
 STATUS_LABEL = {StepStatus.ok: "ГОТОВО", StepStatus.blocked: "ОТКАЗ", StepStatus.failed: "ОШИБКА",
                 StepStatus.pending: "ЖДЁТ", StepStatus.skipped: "ПРОПУЩЕН"}
-AGENTS = [("Planner", "граф шагов"), ("Selector", "top-5 + сжатие схем"), ("Synthesizer", "вызов + guard"),
+AGENTS = [("Planner", "граф шагов"), ("Selector · алгоритм", "BM25 top-5 + сжатие схем"), ("Synthesizer", "вызов + guard"),
           ("Executor", "self-healing"), ("Critic", "факты → ответ")]
+# Версии конвейера: основная — 4 агента-модели и алгоритмический отбор инструментов (Selector, BM25);
+# экспериментальная — 5 агентов, отбор тоже делает модель. Сравниваются на одной задаче.
+RUN_MODES = {
+    "PolyMCP · 4 агента + алгоритм": ["polymcp"],
+    "PolyMCP · 5 агентов": ["polymcp5"],
+    "Baseline (все инструменты)": ["baseline"],
+    "Сравнить с baseline": ["polymcp", "baseline"],
+    "Сравнить 4 и 5 агентов": ["polymcp", "polymcp5"],
+}
+MODE_LABEL = {"polymcp": "PolyMCP · 4 агента", "polymcp5": "PolyMCP · 5 агентов", "baseline": "Baseline"}
+RUN_TITLE = {"polymcp": "4 агента + алгоритм", "polymcp5": "5 агентов", "baseline": "Baseline"}
+SELECTOR_LABEL = {"bm25": "алгоритм", "llm": "агент-модель", "llm-skip": "≤5 инструментов, без выбора",
+                  "llm-fallback": "модель не справилась → алгоритм"}
 PAPER, INK, CORAL, MUTED = "#fdfcf0", "#18181b", "#f26d5b", "#e6e4d5"
 
 st.set_page_config(page_title="PolyMCP Router", page_icon="●", layout="wide")
@@ -168,19 +181,20 @@ def render_trace(trace: RunTrace, compact: bool, key: str = "run") -> None:
 
     metric_cards(trace, None if compact else f"pm_band_{key}_{trace.mode}", compact=compact)
 
-    if trace.mode == "polymcp" and trace.steps:
+    if trace.mode.startswith("polymcp") and trace.steps:
         section("Граф плана", f"{len(trace.steps)} шагов")
         if trace.plan_reasoning:
             st.caption(safe_md(trace.plan_reasoning))
         st.graphviz_chart(plan_graph(trace.steps), width="stretch")
 
-    section("Шаги" if trace.mode == "polymcp" else "Вызовы", f"{len(trace.tools_called)} вызовов инструментов")
+    section("Шаги" if trace.mode.startswith("polymcp") else "Вызовы", f"{len(trace.tools_called)} вызовов инструментов")
     for s in trace.steps:
         title = f"{STATUS_LABEL[s.status]} · [{s.step.id}] {s.step.server.upper()} — {safe_md(s.step.goal)}"
         with st.expander(title, expanded=s.status is not StepStatus.ok):
-            if trace.mode == "polymcp":
+            if trace.mode.startswith("polymcp"):
                 st.caption(
-                    f"Кандидаты: {', '.join(c.split('__', 1)[1] for c in s.candidates)} · "
+                    f"Кандидаты ({SELECTOR_LABEL.get(s.selector, 'алгоритм')}): "
+                    f"{', '.join(c.split('__', 1)[1] for c in s.candidates)} · "
                     f"схемы {s.schema_tokens_raw} → {s.schema_tokens_pruned} ток"
                 )
             if s.error:
@@ -190,7 +204,7 @@ def render_trace(trace: RunTrace, compact: bool, key: str = "run") -> None:
                     if a.approval in ("approved", "rejected") else ("ok" if a.ok else "ошибка")
                 st.markdown(f"**Вызов {i}** · {state} · `{describe_call(a.call)[:400]}` · {a.latency_ms} мс")
                 st.code(a.output[:3000] + ("…" if len(a.output) > 3000 else ""), language="json")
-            if s.facts and trace.mode == "polymcp":
+            if s.facts and trace.mode.startswith("polymcp"):
                 st.markdown(f"**Факты:** {safe_md(s.facts)}")
 
     if trace.usage:
@@ -208,7 +222,7 @@ def render_trace(trace: RunTrace, compact: bool, key: str = "run") -> None:
 def summary_table(summary: dict[str, Any]) -> pd.DataFrame:
     rows = {}
     for mode, s in summary.items():
-        rows["PolyMCP" if mode == "polymcp" else "Baseline"] = {
+        rows[MODE_LABEL.get(mode, mode)] = {
             "решено": f"{s['passed']}/{s['tasks']}",
             "по категориям": ", ".join(f"{k} {v}" for k, v in s["by_category"].items()),
             "покрытие серверов": f"{s['server_coverage']:.0%}" if s.get("server_coverage") is not None else "—",
@@ -221,7 +235,7 @@ def summary_table(summary: dict[str, Any]) -> pd.DataFrame:
     return pd.DataFrame(rows).T
 
 
-MODE_LABEL = {"polymcp": "PolyMCP", "baseline": "Baseline"}
+
 BENCH_TASK_FILES = {"demo": "tasks.json", "workspace": "tasks.workspace.json"}
 
 
@@ -403,7 +417,7 @@ def live_runs() -> None:
     columns = st.columns(len(runs), gap="large")
     for column, run in zip(columns, runs):
         with column:
-            section("PolyMCP Router" if run.mode == "polymcp" else "Baseline",
+            section(RUN_TITLE.get(run.mode, run.mode),
                     "готово" if run.done else f"{time.time() - run.started:.0f} с")
             lines = [line for _, kind, payload in list(run.events) if (line := event_line(kind, payload))]
             with st.status("Выполняю…" if not run.done else "Готово", expanded=True,
@@ -695,7 +709,7 @@ st.markdown(
     f"""
 <div class="pm-hero">
   <span class="pm-tag"><span class="pm-dot"></span>Ваши данные · реальные MCP-серверы · живая модель</span>
-  <h1>Один запрос. Пять агентов. Настоящие серверы.</h1>
+  <h1>Один запрос. Четыре агента и алгоритм. Настоящие серверы.</h1>
   <p class="pm-lead">PolyMCP раскладывает запрос на шаги, выбирает нужные инструменты из каталога
   и отвечает только тем, что серверы действительно вернули.</p>
 </div>
@@ -711,7 +725,7 @@ st.markdown(
 
 with st.sidebar:
     st.markdown('<p class="pm-side-title">PolyMCP</p>'
-                '<span class="pm-eyebrow"><span class="pm-dot"></span>Router · 5 агентов</span>',
+                '<span class="pm-eyebrow"><span class="pm-dot"></span>Router · 4 агента + алгоритм</span>',
                 unsafe_allow_html=True)
     st.write("")
     profiles.ensure_user_profile()
@@ -728,7 +742,8 @@ with st.sidebar:
     write_mode = st.radio("Изменения", write_modes, format_func=WRITE_LABELS.get, key=f"pm_write_{profile.key}",
                           index=write_modes.index(info["write_mode"]),
                           help="Запись файлов, issues и т. п. «Спрашивать» — каждое изменение ждёт вашей кнопки.")
-    mode_label = st.radio("Режим", ["PolyMCP Router", "Baseline (все инструменты)", "Сравнить оба"])
+    mode_label = st.radio("Режим", list(RUN_MODES), help="«5 агентов» — экспериментальная версия: инструменты "
+                          "для шага выбирает отдельный агент-модель, а не алгоритм. Оставлена для сравнения.")
     rows = [f'<div class="pm-server"><span class="pm-dot"></span><b>{esc(n)}</b><span class="n">{c} инстр.</span></div>'
             for n, c in info["servers"].items()]
     rows += [f'<div class="pm-server off" title="{esc(r)}"><span class="pm-dot off"></span><b>{esc(n)}</b>'
@@ -777,7 +792,7 @@ with tab_run:
     if clicked and not query.strip():
         st.warning("Напишите задачу.")
         clicked = False
-    compare = mode_label == "Сравнить оба"
+    compare = len(RUN_MODES[mode_label]) > 1
     note = "Каждый запуск — реальные вызовы модели и MCP-серверов. Стоимость показывается после ответа."
     if compare and write_mode != "deny":
         note += " В режиме сравнения изменения запрещены, чтобы не выполнить их дважды."
@@ -788,8 +803,7 @@ with tab_run:
         if uploads:
             names = save_uploads(uploads)
             task += "\n\nПриложенные файлы (в рабочей папке): " + ", ".join(names)
-        modes = {"PolyMCP Router": ["polymcp"], "Baseline (все инструменты)": ["baseline"],
-                 "Сравнить оба": ["polymcp", "baseline"]}[mode_label]
+        modes = RUN_MODES[mode_label]
         effective_write = "deny" if compare else write_mode
         st.session_state["pm_runs"] = {
             "runs": [BackgroundRun(profile.path, task, mode, effective_write, settings) for mode in modes],
@@ -810,7 +824,7 @@ with tab_run:
             columns = st.columns(len(runs), gap="large")
             for column, run in zip(columns, runs):
                 with column:
-                    section("PolyMCP Router" if run.mode == "polymcp" else "Baseline")
+                    section(RUN_TITLE.get(run.mode, run.mode))
                     if run.trace is None:
                         st.error(f"Задача не выполнена: {safe_md(run.error)}")
                     else:

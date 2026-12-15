@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from bench.run import evaluate, render_markdown, summarize
+from bench.run import PIPELINE_MODES, evaluate, render_markdown, summarize
 from polymcp.agents.selector import openai_tool
 from polymcp.baseline import run_baseline
 from polymcp.config import Settings
@@ -76,8 +76,8 @@ async def run_task(config: Path, env: dict[str, str], mode: str, query: str, llm
         inject_faults(hub, fault_rate, seed)
         meta = {"servers": hub.servers, "tool_count": len(hub.tools),
                 "catalog": count_tokens([openai_tool(t, pruned=False) for t in hub.tools.values()])}
-        if mode == "polymcp":
-            trace = await Router(hub, llm, approver=approver).run(query)
+        if mode in PIPELINE_MODES:
+            trace = await Router(hub, llm, approver=approver, selector_mode=PIPELINE_MODES[mode]).run(query)
         else:
             trace = await run_baseline(hub, llm, query, approver=approver)
     return trace, meta

@@ -37,8 +37,8 @@ def print_trace(trace: RunTrace, verbose: bool = True) -> None:
         for s in trace.steps:
             deps = f" <- {s.step.depends_on}" if s.step.depends_on else ""
             print(f"\n[{s.step.id}] {s.status.value.upper()} ({s.step.server}){deps} {s.step.goal}")
-            if s.candidates and trace.mode == "polymcp":
-                print(f"    кандидаты: {', '.join(c.split('__', 1)[1] for c in s.candidates)} "
+            if s.candidates and trace.mode.startswith("polymcp"):
+                print(f"    кандидаты ({s.selector or 'bm25'}): {', '.join(c.split('__', 1)[1] for c in s.candidates)} "
                       f"| схемы {s.schema_tokens_raw} -> {s.schema_tokens_pruned} ток")
             for i, a in enumerate(s.attempts, 1):
                 status = "OK" if a.ok else ("ОТКЛОНЕНО" if a.approval == "rejected" else "ERR")
@@ -95,7 +95,8 @@ async def run_one(hub: MCPHub, llm: LLM, query: str, args: argparse.Namespace) -
     approver = terminal_approver(args.yes)
     if args.baseline:
         return await run_baseline(hub, llm, query, approver=approver)
-    return await Router(hub, llm, approver=approver).run(query)
+    selector = {4: "bm25", 5: "llm"}.get(args.agents) if args.agents else None
+    return await Router(hub, llm, approver=approver, selector_mode=selector).run(query)
 
 
 def show(trace: RunTrace, args: argparse.Namespace) -> None:
@@ -143,6 +144,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--write-mode", choices=WRITE_MODES, help="запись: deny, confirm (спрашивать), allow")
     parser.add_argument("-y", "--yes", action="store_true", help="подтверждать изменения автоматически")
     parser.add_argument("--baseline", action="store_true", help="один агент со всеми инструментами")
+    parser.add_argument("--agents", type=int, choices=[4, 5],
+                        help="версия конвейера: 4 — агенты + алгоритмический отбор, 5 — отбор тоже делает модель")
     parser.add_argument("-q", "--quiet", action="store_true", help="только ответ и расход")
     parser.add_argument("--json", action="store_true", help="полная трасса в JSON")
     return parser

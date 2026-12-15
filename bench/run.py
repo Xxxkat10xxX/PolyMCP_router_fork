@@ -44,6 +44,8 @@ from polymcp.tokens import count_tokens
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "bench" / "results"
+# Режимы конвейера PolyMCP: polymcp — 4 агента + алгоритмический отбор, polymcp5 — 5 агентов (отбор моделью)
+PIPELINE_MODES = {"polymcp": "bm25", "polymcp5": "llm"}
 SUITES = {"demo": ("tasks.json", ""), "workspace": ("tasks.workspace.json", "mcp_servers.workspace.json")}
 # Что копируется в рабочую папку набора workspace: настоящий код и документация проекта.
 WORKSPACE_SOURCES = [
@@ -158,7 +160,7 @@ def evaluate(task: dict[str, Any], trace: RunTrace, workspace: Path | None = Non
     healed = sum(
         1 for s in trace.steps
         if any(not a.ok for a in s.attempts) and s.status.value == "ok"
-    ) if trace.mode == "polymcp" else None
+    ) if trace.mode in PIPELINE_MODES else None
     return {
         "task_id": task["id"],
         "category": task["category"],
@@ -178,10 +180,10 @@ def evaluate(task: dict[str, Any], trace: RunTrace, workspace: Path | None = Non
         "healed_steps": healed,
         # контекст: сколько сырого вывода серверов пришло и сколько ушло дальше фактами шага
         "tool_output_tokens": sum(a.output_tokens for s in trace.steps for a in s.attempts if a.ok)
-        if trace.mode == "polymcp" else None,
-        "facts_tokens": sum(s.facts_tokens for s in trace.steps) if trace.mode == "polymcp" else None,
-        "schema_tokens_raw": sum(s.schema_tokens_raw for s in trace.steps) if trace.mode == "polymcp" else None,
-        "schema_tokens_pruned": sum(s.schema_tokens_pruned for s in trace.steps) if trace.mode == "polymcp" else None,
+        if trace.mode in PIPELINE_MODES else None,
+        "facts_tokens": sum(s.facts_tokens for s in trace.steps) if trace.mode in PIPELINE_MODES else None,
+        "schema_tokens_raw": sum(s.schema_tokens_raw for s in trace.steps) if trace.mode in PIPELINE_MODES else None,
+        "schema_tokens_pruned": sum(s.schema_tokens_pruned for s in trace.steps) if trace.mode in PIPELINE_MODES else None,
         "answer": trace.answer,
         "trace": trace.model_dump(mode="json"),
     }
@@ -213,7 +215,7 @@ def summarize(rows: list[dict[str, Any]], mode: str) -> dict[str, Any]:
         "avg_wall_ms": mean("wall_ms"),
         "total_cost_rub": round(sum(r["cost_rub"] for r in rs), 3),
     }
-    if mode == "polymcp":
+    if mode in PIPELINE_MODES:
         raw = sum(r["schema_tokens_raw"] or 0 for r in rs)
         pruned = sum(r["schema_tokens_pruned"] or 0 for r in rs)
         summary["schema_compression"] = round(1 - pruned / raw, 3) if raw else None
@@ -265,8 +267,9 @@ async def main_async(args: argparse.Namespace) -> None:
                     async with MCPHub(config_path, write_mode="confirm",
                                       env={"WORKSPACE_DIR": str(workspace)}) as hub:
                         remember(hub)
-                        if mode == "polymcp":
-                            trace = await Router(hub, llm, approver=approver).run(task["query"])
+                        if mode in PIPELINE_MODES:
+                            trace = await Router(hub, llm, approver=approver,
+                                                 selector_mode=PIPELINE_MODES[mode]).run(task["query"])
                         else:
                             trace = await run_baseline(hub, llm, task["query"], approver=approver)
                     report_row(evaluate(task, trace, workspace, approver), mode, task)
@@ -275,12 +278,12 @@ async def main_async(args: argparse.Namespace) -> None:
     else:
         async with MCPHub(config_path) as hub:
             remember(hub)
-            router = Router(hub, llm)
+            routers = {m: Router(hub, llm, selector_mode=sel) for m, sel in PIPELINE_MODES.items()}
 
             async def one(task: dict[str, Any], mode: str) -> None:
                 async with sem:
-                    if mode == "polymcp":
-                        trace = await router.run(task["query"])
+                    if mode in routers:
+                        trace = await routers[mode].run(task["query"])
                     else:
                         trace = await run_baseline(hub, llm, task["query"])
                     report_row(evaluate(task, trace), mode, task)
@@ -359,7 +362,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--suite", choices=list(SUITES), default="demo",
                         help="demo — учебный стенд; workspace — реальные задачи на копии проекта и вебе")
-    parser.add_argument("--modes", default="polymcp,baseline")
+    parser.add_argument("--modes", default="polymcp,baseline",
+                        help="polymcp (4 агента + алгоритм), polymcp5 (5 агентов), baseline — через запятую")
     parser.add_argument("--no-web", action="store_true", help="пропустить задачи, которым нужен интернет")
     parser.add_argument("--out", default="", help="куда писать результаты (по умолчанию bench/results)")
     parser.add_argument("--tasks", default="")

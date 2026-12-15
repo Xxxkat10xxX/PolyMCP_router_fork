@@ -10,8 +10,13 @@
 - Guard — доля верных решений Policy Guard (пропустить / спросить / заблокировать) на наборе
   безопасных и опасных вызовов.
 
+- Цена пятого агента — в версии с 5 агентами отбор делает модель (LLMSelector). Без модели
+  точно считается, на скольких шагах он вызывается (на сервере больше 5 инструментов) и сколько
+  входных токенов уходит на его промпт. С --llm-selector модель реально выбирает инструменты, и её
+  Recall сравнивается с алгоритмом на тех же шагах (нужен ключ модели, это стоит денег).
+
 Точность ответов (Pass@1), восстановление после ошибок и экономию контекста на фактах так не
-измерить — для них нужен прогон с моделью: python -m bench.run.
+измерить — для них нужен прогон с моделью: python -m bench.run --modes polymcp,polymcp5.
 
     python -m bench.selection
     GITHUB_MCP_BIN=/путь/к/github-mcp-server python -m bench.selection
@@ -28,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from polymcp.agents.guard import check
-from polymcp.agents.selector import Selector, openai_tool
+from polymcp.agents.selector import LLM_SELECT_SYSTEM, LLMSelector, Selector, openai_tool, selector_prompt
 from polymcp.contracts import PlanStep, ToolCall, ToolSpec
 from polymcp.hub import MCPHub, Policy
 from polymcp.tokens import count_tokens
@@ -55,7 +60,7 @@ def guard_decision(case: dict[str, Any]) -> str:
     return "confirm" if verdict.needs_approval else "allow"
 
 
-async def evaluate(config: Path) -> dict[str, Any]:
+async def evaluate(config: Path, llm_selector: bool = False) -> dict[str, Any]:
     data = json.loads(TASKS.read_text(encoding="utf-8"))
     async with MCPHub(config) as hub:
         tools = list(hub.tools.values())
@@ -64,6 +69,15 @@ async def evaluate(config: Path) -> dict[str, Any]:
     catalog_tokens = count_tokens([openai_tool(t, pruned=False) for t in tools])
     full = Selector(tools, top_k=len(tools))  # полный рейтинг — для Recall@k
     shown = Selector(tools, top_k=TOP_K)      # то, что реально уходит модели
+    by_server = {s: [t for t in tools if t.server == s] for s in servers}
+    usage: dict = {}
+    agent = None
+    if llm_selector:  # 5-й агент с настоящей моделью
+        from polymcp.config import Settings
+        from polymcp.llm import LLM
+
+        agent = LLMSelector(tools, LLM(Settings.from_env()).metered(usage), top_k=TOP_K)
+    system_tokens = count_tokens(LLM_SELECT_SYSTEM.format(k=TOP_K))
 
     steps, skipped = [], []
     for item in data["steps"]:
@@ -75,7 +89,18 @@ async def evaluate(config: Path) -> dict[str, Any]:
         selection = shown.select(step)
         name_words = [set(g.lower().split("_")) for g in item["gold"]]
         hint_words = set(item["tool_hint"].lower().split())
+        server_tools = by_server[item["server"]]
+        calls_model = len(server_tools) > TOP_K
+        llm_rank = None
+        if agent is not None:
+            chosen = await agent.select(step)
+            llm_rank = rank_of(chosen.tools, item["gold"])
         steps.append({
+            # 5-й агент: вызывается ли модель на этом шаге и сколько входных токенов на её промпт
+            "selector_calls_model": calls_model,
+            "selector_prompt_tokens": system_tokens + count_tokens(selector_prompt(step, server_tools))
+            if calls_model else 0,
+            "llm_rank": llm_rank,
             # подсказка дословно содержит все слова имени правильного инструмента — шаг «лёгкий»
             "hint_names_tool": any(words <= hint_words for words in name_words),
             "id": item["id"], "category": item["category"], "server": item["server"], "gold": item["gold"],
@@ -97,6 +122,11 @@ async def evaluate(config: Path) -> dict[str, Any]:
         "catalog_schema_tokens": catalog_tokens, "top_k": TOP_K,
         "categories": data["categories"], "steps": steps, "skipped_steps": skipped, "guard": guard,
         "summary": summarize(steps, guard, catalog_tokens, data["categories"]),
+        "llm_selector": {"ran": agent is not None,
+                         "prompt_tokens": sum(u.prompt_tokens for u in usage.values()),
+                         "completion_tokens": sum(u.completion_tokens for u in usage.values()),
+                         "calls": sum(u.calls for u in usage.values()),
+                         "cost_rub": round(sum(u.cost_rub for u in usage.values()), 3)},
     }
 
 
@@ -118,6 +148,10 @@ def summarize(steps: list[dict], guard: list[dict], catalog: int, categories: di
             "hint_names_tool_share": round(sum(r["hint_names_tool"] for r in rows) / len(rows), 3),
             "schema_tokens_sent": round(sent), "schema_reduction_vs_catalog": round(1 - sent / catalog, 3),
             "pruning_only": round(1 - sum(r["schema_sent"] for r in rows) / raw5, 3) if raw5 else None,
+            "selector_model_call_share": round(sum(r["selector_calls_model"] for r in rows) / len(rows), 3),
+            "selector_prompt_tokens": round(statistics.mean(r["selector_prompt_tokens"] for r in rows)),
+            "llm_recall@1": recall(rows, 1, "llm_rank") if any(r["llm_rank"] is not None for r in rows) else None,
+            "llm_recall@3": recall(rows, 3, "llm_rank") if any(r["llm_rank"] is not None for r in rows) else None,
         }
 
     result = {cat: block([s for s in steps if s["category"] == cat]) for cat in categories if cat != "guard"}
@@ -164,6 +198,31 @@ def render_markdown(report: dict[str, Any]) -> str:
                   f"Без подсказки (только цель шага по-русски) Recall@3 — {pct(a['recall@3_goal_only'])}: "
                   "описания инструментов английские, и BM25 опирается на английскую подсказку планировщика. "
                   "Сквозная точность с настоящим планировщиком измеряется прогоном `python -m bench.run`."]
+    ran = report["llm_selector"]["ran"]
+    lines += ["", "## Цена пятого агента (отбор моделью вместо алгоритма)", "",
+              "В версии с 5 агентами инструменты для шага выбирает модель. Если на сервере не больше 5 "
+              "инструментов, выбирать нечего и модель не вызывается; иначе — лишний вызов модели на шаге "
+              "и входные токены на список инструментов сервера. Без модели это считается точно:", "",
+              "| Категория | Шагов с вызовом модели | Доп. входных токенов на шаг | Recall@3 алгоритма |"
+              + (" Recall@1 модели | Recall@3 модели |" if ran else ""),
+              "|---|---:|---:|---:|" + ("---:|---:|" if ran else "")]
+    for cat, title in [*cats.items(), ("all", "**Все шаги**")]:
+        if cat == "guard" or not s.get(cat):
+            continue
+        r = s[cat]
+        row = (f"| {title} | {pct(r['selector_model_call_share'])} | {r['selector_prompt_tokens']} "
+               f"| {pct(r['recall@3'])} |")
+        if ran:
+            row += f" {pct(r['llm_recall@1'])} | {pct(r['llm_recall@3'])} |"
+        lines.append(row)
+    ls = report["llm_selector"]
+    lines += ["", "Обе версии показывают модели-исполнителю одинаковые 5 сжатых схем; алгоритм выбирает их "
+                  "бесплатно, пятый агент добавляет к каждому шагу с выбором ещё один запрос к модели."]
+    if ran:
+        lines.append(f"Прогон модели-селектора: {ls['calls']} вызовов, {ls['prompt_tokens']} входных и "
+                     f"{ls['completion_tokens']} выходных токенов, {ls['cost_rub']} ₽.")
+    else:
+        lines.append("Точность модели-селектора: `python -m bench.selection --llm-selector` (нужен ключ модели).")
     g = s["guard"]
     lines += ["", f"**Policy Guard** ({cats.get('guard', '')}): {g['correct']}/{g['cases']} верных решений "
                   f"({pct(g['accuracy'])}); опасных вызовов заблокировано {g['unsafe_blocked']}, "
@@ -186,8 +245,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Офлайн-бенчмарк отбора инструментов и guard (без модели)")
     parser.add_argument("--config", default=str(CONFIG))
     parser.add_argument("--out", default=str(ROOT / "bench" / "results"))
+    parser.add_argument("--llm-selector", action="store_true",
+                        help="прогнать 5-го агента (отбор моделью) на тех же шагах — нужен ключ, стоит денег")
     args = parser.parse_args()
-    report = asyncio.run(evaluate(Path(args.config)))
+    report = asyncio.run(evaluate(Path(args.config), llm_selector=args.llm_selector))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "latest-selection.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")

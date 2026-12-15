@@ -1,5 +1,8 @@
 """Оркестрация: Planner → (Selector → Synthesizer/Guard → Executor → Condenser) по DAG → Critic.
 
+Версии: selector_mode="bm25" — 4 агента-модели и алгоритмический отбор (основная, режим трассы
+«polymcp»); selector_mode="llm" — 5 агентов, отбор тоже делает модель (режим трассы «polymcp5»).
+
 Независимые шаги DAG выполняются параллельно волнами. Если Critic считает ответ
 неполным, Planner достраивает план (не больше max_replans раз).
 
@@ -17,7 +20,7 @@ from typing import Any, Callable
 from .agents.condenser import Condenser, Critic
 from .agents.executor import INCOMPLETE, Approver, Executor
 from .agents.planner import Planner
-from .agents.selector import Selector
+from .agents.selector import LLMSelector, Selector
 from .contracts import PlanStep, RunTrace, StepStatus, StepTrace
 from .hub import MCPHub
 from .llm import LLM, LLMError
@@ -28,18 +31,22 @@ EventHandler = Callable[[str, Any], None]
 
 class Router:
     def __init__(self, hub: MCPHub, llm: LLM, top_k: int = 5, max_replans: int = 1, max_attempts: int = 3,
-                 approver: Approver | None = None) -> None:
+                 approver: Approver | None = None, selector_mode: str | None = None) -> None:
         self.hub = hub
         self.llm = llm
         self.approver = approver
+        self.selector_mode = selector_mode or getattr(llm.settings, "selector", "bm25")
+        self.top_k = top_k
         self.selector = Selector(list(hub.tools.values()), top_k=top_k)
         self.max_replans = max_replans
         self.max_attempts = max_attempts
 
     async def run(self, query: str, on_event: EventHandler | None = None) -> RunTrace:
         emit = on_event or (lambda kind, payload: None)
-        trace = RunTrace(query=query, mode="polymcp", model=self.llm.label)
+        five = self.selector_mode == "llm"
+        trace = RunTrace(query=query, mode="polymcp5" if five else "polymcp", model=self.llm.label)
         llm = self.llm.metered(trace.usage)
+        selector = LLMSelector(list(self.hub.tools.values()), llm, self.top_k) if five else self.selector
         planner, executor = Planner(llm, self.hub), Executor(llm, self.hub, self.max_attempts,
                                                                   approver=self.approver)
         condenser, critic = Condenser(llm), Critic(llm)
@@ -49,7 +56,7 @@ class Router:
             trace.plan_reasoning = plan.reasoning
             emit("plan", plan)
             single = len(plan.steps) == 1
-            closings = await self._execute(query, plan.steps, trace, executor, condenser, emit, final=single)
+            closings = await self._execute(query, plan.steps, trace, executor, condenser, emit, final=single, selector=selector)
 
             if single and self._answer_single_step(trace, closings.get(plan.steps[0].id)):
                 return trace
@@ -62,7 +69,7 @@ class Router:
                 trace.replans += 1
                 extra = await planner.replan(query, [(s.step, s.facts) for s in trace.steps], verdict.missing)
                 emit("replan", extra)
-                await self._execute(query, extra.steps, trace, executor, condenser, emit)
+                await self._execute(query, extra.steps, trace, executor, condenser, emit, selector=selector)
         except LLMError as exc:
             trace.error = str(exc)
         finally:
@@ -94,7 +101,8 @@ class Router:
         emit("done", trace)
 
     async def _execute(
-        self, query, steps: list[PlanStep], trace: RunTrace, executor, condenser, emit, final: bool = False
+        self, query, steps: list[PlanStep], trace: RunTrace, executor, condenser, emit, final: bool = False,
+        selector=None,
     ) -> dict[int, str | None]:
         """Выполняет шаги волнами. Возвращает завершающие тексты Executor по id шага."""
         by_id = {s.step.id: s for s in trace.steps}
@@ -106,7 +114,10 @@ class Router:
 
         async def run_step(st: StepTrace) -> None:
             emit("step_start", st)
-            selection = self.selector.select(st.step)
+            chooser = selector or self.selector
+            selection = await chooser.select(st.step) if isinstance(chooser, LLMSelector) \
+                else chooser.select(st.step)
+            st.selector = selection.method
             st.candidates = [t.qualified_name for t in selection.tools]
             st.schema_tokens_raw, st.schema_tokens_pruned = selection.raw_tokens, selection.pruned_tokens
             dep_facts = {d: by_id[d].facts for d in st.step.depends_on if d in by_id}

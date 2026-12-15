@@ -128,7 +128,10 @@ class BackgroundRun:
             self.error = f"Задача прервана: {getattr(self, 'cancel_reason', 'отменена')}"
             self._emit("error", self.error)
         except Exception as exc:  # noqa: BLE001 — интерфейс покажет причину
-            self.error = redact(f"{type(exc).__name__}: {exc}")
+            if self.cancelled:  # отмена во время запуска серверов приходит обёрнутой в их ошибку
+                self.error = f"Задача прервана: {getattr(self, 'cancel_reason', 'отменена')}"
+            else:
+                self.error = redact(f"{type(exc).__name__}: {exc}")
             self._emit("error", self.error)
 
     async def _supervise(self) -> RunTrace:
@@ -158,4 +161,6 @@ class BackgroundRun:
                 self._emit("unavailable", (name, reason))
             if self.mode == "baseline":
                 return await run_baseline(hub, llm, self.query, approver=self._approver)
-            return await Router(hub, llm, approver=self._approver).run(self.query, on_event=self._emit)
+            selector = "llm" if self.mode == "polymcp5" else "bm25"
+            return await Router(hub, llm, approver=self._approver, selector_mode=selector).run(
+                self.query, on_event=self._emit)

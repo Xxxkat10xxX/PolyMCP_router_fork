@@ -1,10 +1,15 @@
-"""Агент 2. Selector + Schema Pruner.
+"""Шаг 2. Selector + Schema Pruner — отбор инструментов для шага плана и сжатие их схем.
 
-1. Отбор кандидатов: BM25 по name/description/параметрам инструментов выбранного сервера.
-2. Сжатие схем: оставляем то, что нужно модели для корректного вызова (типы, enum,
-   required, короткие описания), и выкидываем остальное.
+Две версии конвейера:
 
-Работает без LLM: отбор и сжатие сами по себе не тратят токены модели.
+- 4 агента + алгоритм (основная): Selector — не агент, а алгоритм. BM25 по имени, описанию и
+  параметрам инструментов сервера шага; модель не вызывается, токены не тратятся.
+- 5 агентов (POLYMCP_SELECTOR=llm): отбор делает отдельный агент-модель (LLMSelector). Он видит
+  список инструментов сервера (имя и первая фраза описания) и выбирает до 5. Это лишний вызов модели
+  на каждый шаг и токены на список инструментов — версия оставлена для сравнения (bench.run --modes).
+
+Сжатие схем одинаково в обеих версиях: оставляем то, что нужно модели для корректного вызова
+(типы, enum, required, короткие описания), и выкидываем остальное.
 """
 
 from __future__ import annotations
@@ -13,6 +18,8 @@ import math
 import re
 from collections import Counter
 from typing import Any
+
+from pydantic import BaseModel, Field
 
 from ..contracts import PlanStep, ToolSpec
 from ..tokens import count_tokens
@@ -99,9 +106,10 @@ def openai_tool(tool: ToolSpec, pruned: bool) -> dict[str, Any]:
 
 
 class Selection:
-    def __init__(self, tools: list[ToolSpec], scores: list[float]) -> None:
+    def __init__(self, tools: list[ToolSpec], scores: list[float], method: str = "bm25") -> None:
         self.tools = tools
         self.scores = scores
+        self.method = method  # bm25 | llm | llm-skip (выбирать нечего) | llm-fallback (ответ модели непригоден)
         self.openai_tools = [openai_tool(t, pruned=True) for t in tools]
         self.raw_tokens = count_tokens([openai_tool(t, pruned=False) for t in tools])
         self.pruned_tokens = count_tokens(self.openai_tools)
@@ -132,3 +140,57 @@ class Selector:
             key=lambda pair: (-pair[0], pair[1]),
         )[: self.top_k]
         return Selection([tools[i] for _, i in ranked], [round(s, 3) for s, _ in ranked])
+
+
+# --- 5-й агент: отбор моделью ----------------------------------------------------------
+
+LLM_SELECT_SYSTEM = """You are the tool-selection agent of PolyMCP Router. For ONE step of a plan, choose the
+tools of the given MCP server that are most likely needed to do the step.
+Return up to {k} tool names, best first, copied exactly from the list. Use only names from the list."""
+
+
+class ToolChoice(BaseModel):
+    tools: list[str] = Field(description="Up to 5 tool names from the list, best first")
+
+
+def catalog_listing(tools: list[ToolSpec]) -> str:
+    """Что видит агент-селектор: имя и первая фраза описания каждого инструмента сервера."""
+    return "\n".join(f"- {t.name}: {_first_sentence(t.description, 120)}" for t in tools)
+
+
+def selector_prompt(step: PlanStep, tools: list[ToolSpec]) -> str:
+    return (f"Step ({step.server}): {step.goal}\nKeywords: {step.tool_hint}\n\n"
+            f"Tools of server {step.server}:\n{catalog_listing(tools)}")
+
+
+class LLMSelector:
+    """5-й агент: отбор инструментов моделью. Если инструментов не больше top_k, выбирать нечего —
+    модель не вызывается. Если ответ модели непригоден, срабатывает BM25 (это видно в трассе)."""
+
+    def __init__(self, tools: list[ToolSpec], llm, top_k: int = 5) -> None:
+        self.llm = llm
+        self.top_k = top_k
+        self.fallback = Selector(tools, top_k=top_k)
+
+    async def select(self, step: PlanStep) -> Selection:
+        from ..llm import LLMError
+
+        tools = self.fallback.by_server.get(step.server, [])
+        if len(tools) <= self.top_k:
+            return Selection(tools, [], method="llm-skip")
+        try:
+            choice = await self.llm.structured(
+                "selector", LLM_SELECT_SYSTEM.format(k=self.top_k), selector_prompt(step, tools), ToolChoice)
+            by_name = {t.name: t for t in tools}
+            chosen: list[ToolSpec] = []
+            for name in choice.tools:
+                tool = by_name.get(name.split("__")[-1].strip())
+                if tool is not None and tool not in chosen:
+                    chosen.append(tool)
+        except LLMError:
+            chosen = []
+        if not chosen:
+            selection = self.fallback.select(step)
+            selection.method = "llm-fallback"
+            return selection
+        return Selection(chosen[: self.top_k], [], method="llm")

@@ -61,6 +61,8 @@ class Settings:
     reasoning: dict[str, str]  # агент -> reasoning_effort; "*" — для остальных; пусто — не отправлять
     models: dict[str, str] = field(default_factory=dict)  # агент -> модель; "*" — для остальных
     max_concurrency: int = 0  # 0 — без ограничения
+    # Отбор инструментов: bm25 — алгоритм (основная версия, 4 агента), llm — отдельный агент-модель (5 агентов)
+    selector: str = "bm25"
     gigachat_scope: str = "GIGACHAT_API_PERS"
     gigachat_auth_url: str = GIGACHAT_AUTH_URL
     tls_verify: bool | str = True  # True, False или путь к CA bundle
@@ -108,10 +110,21 @@ class Settings:
             reasoning=parse_mapping(_env("POLYMCP_REASONING", DEFAULT_REASONING[provider])),
             models=parse_mapping(os.getenv("POLYMCP_MODELS", "")),
             max_concurrency=int(_env("POLYMCP_MAX_CONCURRENCY", default_concurrency)),
+            selector=_selector(_env("POLYMCP_SELECTOR", "bm25")),
             gigachat_scope=_env("GIGACHAT_SCOPE", "GIGACHAT_API_PERS"),
             gigachat_auth_url=_env("GIGACHAT_AUTH_URL", GIGACHAT_AUTH_URL),
             tls_verify=verify,
         )
+
+
+SELECTORS = ("bm25", "llm")
+
+
+def _selector(value: str) -> str:
+    value = value.strip().lower()
+    if value not in SELECTORS:
+        raise ConfigError(f"POLYMCP_SELECTOR={value!r}: допустимо bm25 (4 агента) или llm (5 агентов)")
+    return value
 
 
 def _env(name: str, default: str) -> str:

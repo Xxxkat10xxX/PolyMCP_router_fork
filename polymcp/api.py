@@ -39,7 +39,7 @@ from .llm import LLM
 from .pipeline import Router
 from .redact import redact
 
-MODELS = {"polymcp": "polymcp", "polymcp-baseline": "baseline"}
+MODELS = {"polymcp": "polymcp", "polymcp5": "polymcp5", "polymcp-baseline": "baseline"}
 log = logging.getLogger(__name__)
 CONTEXT_TURNS = 6  # сколько прошлых реплик диалога передавать как контекст
 CONTEXT_CHARS = 600  # и сколько символов из каждой
@@ -168,7 +168,8 @@ def create_app(config: str | None = None, write_mode: str | None = None,
             if MODELS[model] == "baseline":
                 trace = await run_baseline(state.hub, state.llm, query)
             else:
-                trace = await Router(state.hub, state.llm).run(query)
+                trace = await Router(state.hub, state.llm,
+                                     selector_mode="llm" if model == "polymcp5" else "bm25").run(query)
         except Exception as exc:  # noqa: BLE001 — клиент получает причину, а не обрыв соединения
             trace = RunTrace(query=query, mode=MODELS[model], model=state.llm.label,
                              error=redact(f"{type(exc).__name__}: {exc}"))

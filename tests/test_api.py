@@ -47,7 +47,7 @@ def ask(client, text, **extra):
 def test_health_and_models(client):
     health = client.get("/health").json()
     assert health["servers"] == ["files"] and health["write_mode"] == "deny"
-    assert {m["id"] for m in client.get("/v1/models").json()["data"]} == {"polymcp", "polymcp-baseline"}
+    assert {m["id"] for m in client.get("/v1/models").json()["data"]} == {"polymcp", "polymcp5", "polymcp-baseline"}
 
 
 def test_chat_completion(client):

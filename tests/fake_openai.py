@@ -61,6 +61,12 @@ def structured(name: str, messages: list[dict]) -> dict[str, Any]:
             goal, hint = "Показать содержимое рабочей папки", "list dir folder"
         return {"reasoning": "Один шаг.", "steps": [
             {"id": 1, "server": "files", "goal": goal, "tool_hint": hint, "depends_on": []}]}
+    if name == "ToolChoice":  # 5-й агент: выбрать инструменты, слова которых есть в подсказке шага
+        user = next((m.get("content") or "" for m in messages if m.get("role") == "user"), "")
+        keywords = set(re.findall(r"Keywords:\s*(.*)", user)[0].lower().split()) if "Keywords:" in user else set()
+        names = re.findall(r"^- ([\w-]+):", user, flags=re.M)
+        ranked = sorted(names, key=lambda n: -len(set(n.lower().split("_")) & keywords))
+        return {"tools": ranked[:5]}
     if name == "Verdict":
         return {"complete": True, "answer": "Готово (имитация модели).", "missing": ""}
     return {"facts": "Факты (имитация модели)."}

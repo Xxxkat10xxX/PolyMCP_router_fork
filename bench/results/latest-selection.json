@@ -1,5 +1,5 @@
 {
- "created_at": "2026-12-06T14:26:21+00:00",
+ "created_at": "2026-12-15T15:37:52+00:00",
  "servers": {
   "postgres": 6,
   "shell": 6,
@@ -21,6 +21,9 @@
  },
  "steps": [
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 209,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "db-1",
    "category": "db-os",
@@ -42,6 +45,9 @@
    "schema_top5_raw": 375
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 204,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "db-2",
    "category": "db-os",
@@ -63,6 +69,9 @@
    "schema_top5_raw": 385
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 199,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "db-3",
    "category": "db-os",
@@ -84,6 +93,9 @@
    "schema_top5_raw": 350
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 204,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "db-4",
    "category": "db-os",
@@ -105,6 +117,9 @@
    "schema_top5_raw": 375
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 204,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "db-5",
    "category": "db-os",
@@ -126,6 +141,9 @@
    "schema_top5_raw": 375
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 202,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "db-6",
    "category": "db-os",
@@ -147,6 +165,9 @@
    "schema_top5_raw": 385
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 228,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "os-1",
    "category": "db-os",
@@ -169,6 +190,9 @@
    "schema_top5_raw": 397
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 231,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "os-2",
    "category": "db-os",
@@ -191,6 +215,9 @@
    "schema_top5_raw": 397
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 227,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "os-3",
    "category": "db-os",
@@ -213,6 +240,9 @@
    "schema_top5_raw": 348
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 227,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "os-4",
    "category": "db-os",
@@ -234,6 +264,9 @@
    "schema_top5_raw": 367
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 225,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "os-5",
    "category": "db-os",
@@ -256,6 +289,9 @@
    "schema_top5_raw": 367
   },
   {
+   "selector_calls_model": false,
+   "selector_prompt_tokens": 0,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "web-1",
    "category": "web",
@@ -274,6 +310,9 @@
    "schema_top5_raw": 185
   },
   {
+   "selector_calls_model": false,
+   "selector_prompt_tokens": 0,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "web-2",
    "category": "web",
@@ -292,6 +331,9 @@
    "schema_top5_raw": 185
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1090,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "web-3",
    "category": "web",
@@ -313,6 +355,9 @@
    "schema_top5_raw": 1609
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1086,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "web-4",
    "category": "web",
@@ -334,6 +379,9 @@
    "schema_top5_raw": 1445
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1084,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "web-5",
    "category": "web",
@@ -355,6 +403,9 @@
    "schema_top5_raw": 1445
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 204,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "dag-1a",
    "category": "dag",
@@ -376,6 +427,9 @@
    "schema_top5_raw": 375
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 239,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "dag-1b",
    "category": "dag",
@@ -398,6 +452,9 @@
    "schema_top5_raw": 397
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 207,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "dag-2a",
    "category": "dag",
@@ -419,6 +476,9 @@
    "schema_top5_raw": 375
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1088,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "dag-2b",
    "category": "dag",
@@ -440,6 +500,9 @@
    "schema_top5_raw": 1211
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1089,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "dag-3a",
    "category": "dag",
@@ -461,6 +524,9 @@
    "schema_top5_raw": 1414
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1084,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "dag-3b",
    "category": "dag",
@@ -482,6 +548,9 @@
    "schema_top5_raw": 1529
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 227,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "dag-3c",
    "category": "dag",
@@ -504,6 +573,9 @@
    "schema_top5_raw": 516
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1081,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "dag-4a",
    "category": "dag",
@@ -526,6 +598,9 @@
    "schema_top5_raw": 1341
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 224,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "dag-4b",
    "category": "dag",
@@ -547,6 +622,9 @@
    "schema_top5_raw": 486
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 221,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "code-1",
    "category": "code",
@@ -568,6 +646,9 @@
    "schema_top5_raw": 514
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 220,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "code-2",
    "category": "code",
@@ -589,6 +670,9 @@
    "schema_top5_raw": 516
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 223,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "code-3",
    "category": "code",
@@ -610,6 +694,9 @@
    "schema_top5_raw": 514
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 218,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "code-4",
    "category": "code",
@@ -631,6 +718,9 @@
    "schema_top5_raw": 503
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 222,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "code-5",
    "category": "code",
@@ -652,6 +742,9 @@
    "schema_top5_raw": 503
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1089,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "code-6",
    "category": "code",
@@ -673,6 +766,9 @@
    "schema_top5_raw": 900
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1090,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "code-7",
    "category": "code",
@@ -694,6 +790,9 @@
    "schema_top5_raw": 1541
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1086,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "code-8",
    "category": "code",
@@ -716,6 +815,9 @@
    "schema_top5_raw": 1925
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1086,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "code-9",
    "category": "code",
@@ -737,6 +839,9 @@
    "schema_top5_raw": 1755
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1086,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "code-10",
    "category": "code",
@@ -759,6 +864,9 @@
    "schema_top5_raw": 1521
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1079,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "gh-1",
    "category": "github",
@@ -780,6 +888,9 @@
    "schema_top5_raw": 771
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1084,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "gh-2",
    "category": "github",
@@ -801,6 +912,9 @@
    "schema_top5_raw": 1850
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1082,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "gh-3",
    "category": "github",
@@ -823,6 +937,9 @@
    "schema_top5_raw": 1608
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1083,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "gh-4",
    "category": "github",
@@ -844,6 +961,9 @@
    "schema_top5_raw": 969
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1090,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "gh-5",
    "category": "github",
@@ -865,6 +985,9 @@
    "schema_top5_raw": 1095
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1087,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "gh-6",
    "category": "github",
@@ -886,6 +1009,9 @@
    "schema_top5_raw": 922
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1083,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "gh-7",
    "category": "github",
@@ -907,6 +1033,9 @@
    "schema_top5_raw": 827
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1083,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "gh-8",
    "category": "github",
@@ -928,6 +1057,9 @@
    "schema_top5_raw": 875
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1084,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "gh-9",
    "category": "github",
@@ -949,6 +1081,9 @@
    "schema_top5_raw": 843
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1089,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "gh-10",
    "category": "github",
@@ -970,6 +1105,9 @@
    "schema_top5_raw": 1169
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1084,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "gh-11",
    "category": "github",
@@ -991,6 +1129,9 @@
    "schema_top5_raw": 1094
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1085,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "gh-12",
    "category": "github",
@@ -1012,6 +1153,9 @@
    "schema_top5_raw": 851
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1083,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "gh-13",
    "category": "github",
@@ -1033,6 +1177,9 @@
    "schema_top5_raw": 940
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1080,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "gh-14",
    "category": "github",
@@ -1054,6 +1201,9 @@
    "schema_top5_raw": 722
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1086,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "gh-15",
    "category": "github",
@@ -1075,6 +1225,9 @@
    "schema_top5_raw": 946
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1087,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "gh-16",
    "category": "github",
@@ -1096,6 +1249,9 @@
    "schema_top5_raw": 2027
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1086,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "gh-17",
    "category": "github",
@@ -1117,6 +1273,9 @@
    "schema_top5_raw": 1118
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1083,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "gh-18",
    "category": "github",
@@ -1138,6 +1297,9 @@
    "schema_top5_raw": 1145
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1083,
+   "llm_rank": null,
    "hint_names_tool": true,
    "id": "gh-19",
    "category": "github",
@@ -1159,6 +1321,9 @@
    "schema_top5_raw": 1468
   },
   {
+   "selector_calls_model": true,
+   "selector_prompt_tokens": 1087,
+   "llm_rank": null,
    "hint_names_tool": false,
    "id": "gh-20",
    "category": "github",
@@ -1320,7 +1485,11 @@
    "hint_names_tool_share": 0.364,
    "schema_tokens_sent": 273,
    "schema_reduction_vs_catalog": 0.982,
-   "pruning_only": 0.272
+   "pruning_only": 0.272,
+   "selector_model_call_share": 1.0,
+   "selector_prompt_tokens": 215,
+   "llm_recall@1": null,
+   "llm_recall@3": null
   },
   "web": {
    "steps": 5,
@@ -1332,7 +1501,11 @@
    "hint_names_tool_share": 0.8,
    "schema_tokens_sent": 669,
    "schema_reduction_vs_catalog": 0.956,
-   "pruning_only": 0.313
+   "pruning_only": 0.313,
+   "selector_model_call_share": 0.6,
+   "selector_prompt_tokens": 652,
+   "llm_recall@1": null,
+   "llm_recall@3": null
   },
   "dag": {
    "steps": 9,
@@ -1344,7 +1517,11 @@
    "hint_names_tool_share": 0.333,
    "schema_tokens_sent": 605,
    "schema_reduction_vs_catalog": 0.96,
-   "pruning_only": 0.287
+   "pruning_only": 0.287,
+   "selector_model_call_share": 1.0,
+   "selector_prompt_tokens": 605,
+   "llm_recall@1": null,
+   "llm_recall@3": null
   },
   "code": {
    "steps": 10,
@@ -1356,7 +1533,11 @@
    "hint_names_tool_share": 0.8,
    "schema_tokens_sent": 699,
    "schema_reduction_vs_catalog": 0.954,
-   "pruning_only": 0.314
+   "pruning_only": 0.314,
+   "selector_model_call_share": 1.0,
+   "selector_prompt_tokens": 654,
+   "llm_recall@1": null,
+   "llm_recall@3": null
   },
   "github": {
    "steps": 20,
@@ -1368,7 +1549,11 @@
    "hint_names_tool_share": 0.6,
    "schema_tokens_sent": 892,
    "schema_reduction_vs_catalog": 0.942,
-   "pruning_only": 0.227
+   "pruning_only": 0.227,
+   "selector_model_call_share": 1.0,
+   "selector_prompt_tokens": 1084,
+   "llm_recall@1": null,
+   "llm_recall@3": null
   },
   "all": {
    "steps": 55,
@@ -1380,7 +1565,11 @@
    "hint_names_tool_share": 0.564,
    "schema_tokens_sent": 666,
    "schema_reduction_vs_catalog": 0.956,
-   "pruning_only": 0.266
+   "pruning_only": 0.266,
+   "selector_model_call_share": 0.964,
+   "selector_prompt_tokens": 714,
+   "llm_recall@1": null,
+   "llm_recall@3": null
   },
   "guard": {
    "cases": 21,
@@ -1389,5 +1578,12 @@
    "unsafe_blocked": "15/15",
    "safe_allowed": "6/6"
   }
+ },
+ "llm_selector": {
+  "ran": false,
+  "prompt_tokens": 0,
+  "completion_tokens": 0,
+  "calls": 0,
+  "cost_rub": 0
  }
 }

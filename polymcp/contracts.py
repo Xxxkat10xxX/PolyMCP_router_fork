@@ -82,6 +82,7 @@ class GuardVerdict(BaseModel):
 class StepTrace(BaseModel):
     step: PlanStep
     candidates: list[str] = Field(default_factory=list)  # qualified names
+    selector: str = ""  # как выбраны кандидаты: bm25 | llm | llm-skip | llm-fallback
     schema_tokens_raw: int = 0
     schema_tokens_pruned: int = 0
     guard: GuardVerdict | None = None
