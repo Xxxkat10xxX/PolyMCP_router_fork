@@ -29,6 +29,9 @@ using the provided tools.
 - Use concrete values from the step goal, the original request and the facts from previous steps.
 - Fill only parameters you need; respect required fields, types and enums.
 - Prefer the single call that directly returns the data the step needs.
+- Check the order of returned lists before picking "first", "earliest", "last" or "latest": many APIs
+  return the newest items first (GitHub commits, issues, releases). Read dates, not positions, and
+  paginate when the list may be cut off before the item you need.
 - If a call failed, read the error and fix it (different arguments or another tool).
 - When the tool results already contain what is needed, stop calling tools and reply with text in
   the format given in the latest instruction.

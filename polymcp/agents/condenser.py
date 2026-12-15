@@ -5,8 +5,8 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from ..contracts import StepStatus, StepTrace
-from ..llm import MeteredLLM
-from ..tokens import count_tokens
+from ..llm import LLMError, MeteredLLM
+from ..tokens import clip_tokens, count_tokens
 
 CONDENSE_SYSTEM = """You compress raw MCP tool output into facts for the next agents of PolyMCP Router.
 Keep every identifier, number, name, date, SHA, path and status exactly as in the output.
@@ -24,6 +24,7 @@ write the final answer to the user's request in the user's language.
   handled). Otherwise complete=false and describe in `missing` what concrete data is still needed."""
 
 PASS_THROUGH_TOKENS = 250
+FALLBACK_FACTS_TOKENS = 600
 
 
 class _Facts(BaseModel):
@@ -49,13 +50,18 @@ class Condenser:
         elif count_tokens(raw_output) <= PASS_THROUGH_TOKENS:
             trace.facts = raw_output.strip() or "(empty result)"
         else:
-            result = await self.llm.structured(
-                "condenser",
-                CONDENSE_SYSTEM,
-                f"Original request: {query}\nStep goal: {trace.step.goal}\nRaw tool output:\n{raw_output}",
-                _Facts,
-            )
-            trace.facts = result.facts
+            try:
+                result = await self.llm.structured(
+                    "condenser",
+                    CONDENSE_SYSTEM,
+                    f"Original request: {query}\nStep goal: {trace.step.goal}\nRaw tool output:\n{raw_output}",
+                    _Facts,
+                )
+                trace.facts = result.facts
+            except LLMError:
+                # Condenser — запасное звено: если модель не справилась, дальше идёт начало сырого вывода,
+                # а не ошибка всей задачи.
+                trace.facts = clip_tokens(raw_output.strip(), FALLBACK_FACTS_TOKENS) + "\n(сокращено без модели)"
         trace.facts_tokens = count_tokens(trace.facts)
 
 

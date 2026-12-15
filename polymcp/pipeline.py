@@ -61,15 +61,20 @@ class Router:
             if single and self._answer_single_step(trace, closings.get(plan.steps[0].id)):
                 return trace
 
-            while True:
-                verdict = await critic.review(query, trace.steps)
-                trace.answer, trace.complete, trace.critic_note = verdict.answer, verdict.complete, verdict.missing
-                if verdict.complete or trace.replans >= self.max_replans or not verdict.missing.strip():
-                    break
+            verdict = await critic.review(query, trace.steps)
+            trace.answer, trace.complete, trace.critic_note = verdict.answer, verdict.complete, verdict.missing
+            while not verdict.complete and trace.replans < self.max_replans and verdict.missing.strip():
                 trace.replans += 1
-                extra = await planner.replan(query, [(s.step, s.facts) for s in trace.steps], verdict.missing)
-                emit("replan", extra)
-                await self._execute(query, extra.steps, trace, executor, condenser, emit, selector=selector)
+                try:
+                    extra = await planner.replan(query, [(s.step, s.facts) for s in trace.steps], verdict.missing)
+                    emit("replan", extra)
+                    await self._execute(query, extra.steps, trace, executor, condenser, emit, selector=selector)
+                    verdict = await critic.review(query, trace.steps)
+                except LLMError as exc:
+                    # Ответ уже есть: дополнительный поиск не удался — ответ остаётся неполным, а не ошибкой.
+                    trace.critic_note = f"{trace.critic_note} (дополнительный поиск не удался: {str(exc)[:200]})"
+                    break
+                trace.answer, trace.complete, trace.critic_note = verdict.answer, verdict.complete, verdict.missing
         except LLMError as exc:
             trace.error = str(exc)
         finally:

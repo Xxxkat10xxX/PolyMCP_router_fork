@@ -12,7 +12,7 @@
 ![MCP](https://img.shields.io/badge/MCP-stdio-f26d5b?style=flat-square)
 ![UI](https://img.shields.io/badge/UI-Streamlit-18181b?style=flat-square)
 ![API](https://img.shields.io/badge/API-OpenAI--compatible-f26d5b?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-125%20passed-18181b?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-133%20passed-18181b?style=flat-square)
 
 [Быстрый старт](#-быстрый-старт) ·
 [Три способа работать](#-три-способа-работать) ·

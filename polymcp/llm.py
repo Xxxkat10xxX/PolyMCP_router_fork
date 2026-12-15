@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from openai import AsyncOpenAI, OpenAIError
+from openai.lib._parsing._completions import type_to_response_format_param
 from pydantic import BaseModel, ValidationError
 
 from .config import Settings
@@ -77,16 +78,19 @@ class OpenAIBackend:
                          extra: dict[str, Any]) -> tuple[T | None, str, Completion | None]:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         try:
-            response = await self._client.chat.completions.parse(
-                model=model, messages=messages, response_format=schema, **extra
+            response = await self._client.chat.completions.create(
+                model=model, messages=messages, response_format=type_to_response_format_param(schema), **extra
             )
-        except (OpenAIError, ValidationError, json.JSONDecodeError) as exc:
+        except OpenAIError as exc:
             return None, f"{type(exc).__name__}: {exc}", None
         message = response.choices[0].message
         completion = Completion(message, **self._usage(response))
-        if message.parsed is not None:
-            return message.parsed, "", completion
-        return None, message.refusal or "модель не вернула JSON по схеме", completion
+        if getattr(message, "refusal", None):
+            return None, message.refusal, completion
+        try:
+            return parse_structured(message.content or "", schema), "", completion
+        except (ValidationError, ValueError) as exc:
+            return None, f"{type(exc).__name__}: {str(exc)[:300]}", completion
 
 
 class LLM:
@@ -191,3 +195,21 @@ def parse_tool_arguments(raw: str | None) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise LLMError(f"Аргументы инструмента должны быть объектом, получено: {raw[:200]}")
     return value
+
+
+def parse_structured(text: str, schema: type[T]) -> T:
+    """JSON по схеме из ответа модели, без лишней строгости к обёртке.
+
+    Модели иногда дописывают что-то после объекта (второй объект, пояснение) или заворачивают его
+    в ```json … ```. Строгий разбор SDK на этом падал, и задача завершалась ошибкой, хотя нужный
+    объект был в ответе целиком. Берём первый JSON-объект и проверяем его по схеме — схема строгая.
+    """
+    body = text.strip()
+    if body.startswith("```"):
+        body = body.split("\n", 1)[1] if "\n" in body else body[3:]
+        body = body.rsplit("```", 1)[0]
+    start = body.find("{")
+    if start < 0:
+        raise ValueError("в ответе нет JSON-объекта")
+    value, _ = json.JSONDecoder().raw_decode(body[start:])
+    return schema.model_validate(value)
